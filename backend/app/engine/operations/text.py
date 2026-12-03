@@ -57,6 +57,26 @@ _STYLE_WORDS = {
     "SANS-SERIF", "MONOSPACE",
 }
 
+# Combining marks that are INTEGRAL letters of their own script — Devanagari
+# virama (नमस्ते), Kannada virama (ಕನ್ನಡ), Japanese dakuten (が), Arabic
+# harakat, Hebrew niqqud, Thai vowel signs — must survive accent stripping:
+# removing them changes the word (が -> か, नमस्ते -> नमसते). Only the
+# combining diacritics used to write Latin, Greek and Cyrillic are stripped.
+_STRIPPABLE_MARK_RANGES = (
+    (0x0300, 0x036F),  # Combining Diacritical Marks (Latin/Greek/Cyrillic)
+    (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
+    (0x1DC0, 0x1DFF),  # Supplemental
+    (0xFE20, 0xFE2F),  # Combining Half Marks (Cyrillic ligatures)
+)
+
+
+def _is_strippable_mark(ch: str) -> bool:
+    """True only for Latin/Greek/Cyrillic combining diacritics."""
+    if not unicodedata.combining(ch):
+        return False
+    cp = ord(ch)
+    return any(lo <= cp <= hi for lo, hi in _STRIPPABLE_MARK_RANGES)
+
 
 # ------------------------------------------------------------------ helpers
 def _repair_with(text: str, encoding: str) -> str:
@@ -158,11 +178,14 @@ def detect_encoding(value: Any, config: dict) -> Any:
     if not isinstance(value, str):
         return value
     issues = []
-    if any(m in value for m in _MOJIBAKE_MARKERS):
-        issues.append("likely_mojibake")
     if "\ufffd" in value:
         issues.append("replacement_characters")
-    if _try_mojibake_fix(value) not in (None, value):
+    repaired = _try_mojibake_fix(value)
+    # Markers cover Latin mojibake; the repair check also catches every other
+    # script (Cyrillic/CJK/Korean/Arabic/Indic/emoji) the markers miss.
+    if any(m in value for m in _MOJIBAKE_MARKERS) or repaired not in (None, value):
+        issues.append("likely_mojibake")
+    if repaired not in (None, value):
         issues.append("repairable_utf8")
     return {"text": value, "issues": issues} if config.get("as_object") else value
 
@@ -176,7 +199,12 @@ def detect_encoding(value: Any, config: dict) -> Any:
 def fix_mojibake(value: Any, config: dict) -> Any:
     if not isinstance(value, str):
         return value
-    if not any(m in value for m in _MOJIBAKE_MARKERS) and not config.get("force", False):
+    # ASCII can never be UTF-8 mojibake: multi-byte UTF-8 always decodes to
+    # non-ASCII under latin-1/cp1252, so pure-ASCII input is a safe fast path.
+    # (The previous gate only accepted Latin-script markers — Ã/Â/â€ — which
+    # silently skipped every other script: Cyrillic Ð, CJK æ/ã, Korean ë,
+    # Arabic Ù, Indic à, Thai à¸, emoji ð and ï»¿ mojibake were never repaired.)
+    if value.isascii() and not config.get("force", False):
         return value
     fixed = _try_mojibake_fix(value)
     return fixed if fixed is not None else value
@@ -195,7 +223,9 @@ def normalize_accents(value: Any, config: dict) -> Any:
     mode = config.get("mode", "strip")
     if mode == "strip":
         decomposed = unicodedata.normalize("NFD", value)
-        stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+        # Only Latin/Greek/Cyrillic diacritics — never script-integral marks
+        # (Japanese dakuten, Indic viramas, Arabic harakat, Hebrew niqqud...).
+        stripped = "".join(ch for ch in decomposed if not _is_strippable_mark(ch))
         return unicodedata.normalize("NFC", stripped)
     if mode == "compose":
         return unicodedata.normalize("NFC", value)
