@@ -1,19 +1,21 @@
 import { FormEvent, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-import { BarChart3, Lock, Mail, Sparkles, Zap } from "lucide-react";
+import { BarChart3, KeyRound, Lock, Mail, Sparkles, Zap } from "lucide-react";
 import { useAuth } from "../../lib/auth";
 import { useToast } from "../../components/ui/feedback";
 import { Button, Card } from "../../components/ui/primitives";
 import { Field, Input } from "../../components/ui/form";
 
 export default function Login() {
-  const { me, login } = useAuth();
+  const { me, login, guestRedeem } = useAuth();
   const { push } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [guestCode, setGuestCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [guestBusy, setGuestBusy] = useState(false);
 
   if (me) return <Navigate to="/app" replace />;
 
@@ -28,6 +30,20 @@ export default function Login() {
       push("error", err instanceof Error ? err.message : "Login failed.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const submitGuest = async (e: FormEvent) => {
+    e.preventDefault();
+    setGuestBusy(true);
+    try {
+      await guestRedeem(guestCode.trim());
+      push("success", "Guest session started!");
+      navigate((location.state as { from?: string })?.from || "/app", { replace: true });
+    } catch (err) {
+      push("error", err instanceof Error ? err.message : "Guest login failed.");
+    } finally {
+      setGuestBusy(false);
     }
   };
 
@@ -130,6 +146,29 @@ export default function Login() {
               Create an account
             </Link>
           </p>
+
+          {/* Guest login — one-time access code issued by an admin */}
+          <div className="mt-5 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
+              <KeyRound className="h-4 w-4 text-brand-600" /> Have a guest access code?
+            </p>
+            <form onSubmit={submitGuest} className="space-y-2">
+              <Input
+                required
+                autoComplete="off"
+                placeholder="e.g. AB3D-9K2L or AB3D9K2L"
+                value={guestCode}
+                onChange={(e) => setGuestCode(e.target.value)}
+                className="uppercase tracking-wider"
+              />
+              <Button type="submit" variant="outline" loading={guestBusy} className="w-full">
+                Redeem &amp; enter as guest
+              </Button>
+              <p className="text-[11px] text-slate-400">
+                One-time codes from your admin. Access and credits expire automatically at the set date.
+              </p>
+            </form>
+          </div>
         </Card>
       </div>
     </div>

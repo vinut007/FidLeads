@@ -39,3 +39,22 @@ def test_max_lines_is_enforced_during_parsing():
 def test_input_at_the_cap_is_accepted():
     rows = _parse_input("a\nb\nc", None, "value", max_lines=3)
     assert len(rows) == 3
+
+
+def test_text_field_over_one_megabyte_is_accepted(auth_client):
+    """Regression: Starlette's default 1 MB form-field cap returned
+    400 'Field exceeded maximum size of 1024KB' for any pasted input
+    larger than ~25k lines, silently breaking the 1M-row capacity.
+
+    Fixture = 100 records of ~11 KB each: >1 MB of field data while staying
+    within the test account's 100-credit grant."""
+    text = "\n".join(f"CafÃ© capacity line {i} " + "y" * 11_000 for i in range(100))
+    assert len(text.encode()) > 1024 * 1024, "fixture must exceed the old 1MB cap"
+    res = auth_client.post(
+        "/api/v1/tools/text-clean/run",
+        data={"config": '{"include_report": false}', "input_text": text},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()["job"]
+    assert job["total_records"] == 100
+    assert job["batch_count"] == 1

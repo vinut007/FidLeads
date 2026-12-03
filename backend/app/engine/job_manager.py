@@ -221,10 +221,14 @@ def run_job(db: Session, job_id: str) -> None:
                                 if primary_title and str(primary_title).strip():
                                     extracted_titles += 1
                             continue
-                        value = row.get(config_get(job, "input_column", "value"), row)
+                        input_col = config_get(job, "input_column", "value")
+                        value = row.get(input_col, row)
                         outcome = pipeline.run(value)
                         new_row = dict(row)
-                        new_row[config_get(job, "output_column", "cleaned")] = outcome.value
+                        # The result overwrites the input column in place — no
+                        # extra output column; only the quality report columns
+                        # below are added.
+                        new_row[input_col] = outcome.value
                         if include_report:
                             new_row["_quality_before"] = outcome.quality_before
                             new_row["_quality_after"] = outcome.quality_after

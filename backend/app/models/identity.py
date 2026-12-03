@@ -33,6 +33,10 @@ class User(Base, TimestampMixin):
     locale: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     refresh_token_jti: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Guest login (one-time access code): temporary account, ends at expires_at.
+    is_guest: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Best-effort presence: updated (throttled) on authenticated API activity.
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

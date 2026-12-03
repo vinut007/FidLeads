@@ -7,6 +7,7 @@ interface AuthState {
   me: Me | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
+  guestRedeem: (code: string) => Promise<void>;
   register: (input: {
     email: string;
     password: string;
@@ -72,6 +73,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [refreshMe]
   );
 
+  const guestRedeem = useCallback(async (code: string) => {
+    const res = await api<{ access_token: string; refresh_token: string }>("/auth/guest-redeem", {
+      method: "POST",
+      auth: false,
+      body: JSON.stringify({ code }),
+    });
+    tokens.set(res.access_token, res.refresh_token);
+    await refreshMe();
+  }, [refreshMe]);
+
   const logout = useCallback(async () => {
     try {
       if (tokens.refresh) {
@@ -89,8 +100,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ me, loading, login, register, logout, refreshMe }),
-    [me, loading, login, register, logout, refreshMe]
+    () => ({ me, loading, login, register, guestRedeem, logout, refreshMe }),
+    [me, loading, login, register, guestRedeem, logout, refreshMe]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

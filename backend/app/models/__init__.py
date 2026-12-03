@@ -6,6 +6,7 @@ from app.models.billing import Invoice, Plan, Subscription, UsageCredit
 from app.models.data import BusinessRecord, ExtractedContact
 from app.models.events import Event
 from app.models.governance import AuditLog, Notification
+from app.models.guests import GuestCode
 from app.models.identity import Membership, Organization, User
 from app.models.processing import ProcessingJob, ProcessingTask, TaskAttempt, Worker
 from app.models.work import Dataset, FileObject, Project
@@ -17,6 +18,7 @@ __all__ = [
     "Base",
     "BusinessRecord",
     "Dataset",
+    "GuestCode",
     "Event",
     "ExtractedContact",
     "FileObject",

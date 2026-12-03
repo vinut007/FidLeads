@@ -32,6 +32,7 @@ interface AdminUser {
   credits_available: number | null;
   created_at: string | null;
   last_login_at: string | null;
+  last_login_location: string | null;
   last_seen_at: string | null;
   online: boolean;
   last_ip: string | null;
@@ -44,12 +45,26 @@ interface AdminEvent {
   kind: string;
   media_kind: string | null;
   media_url: string | null;
+  bg_color: string | null;
+  bg_media: boolean;
   is_published: boolean;
   pinned: boolean;
   created_at: string | null;
 }
 interface Permission { key: string; label: string; detail: string }
 interface Plan { id: string; code: string; name: string }
+interface GuestCodeItem {
+  id: string;
+  code: string;
+  label: string | null;
+  expires_at: string | null;
+  is_active: boolean;
+  plan_code: string | null;
+  credits: number | null;
+  unlimited_credits: boolean;
+  used_at: string | null;
+  created_at: string | null;
+}
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString() : "—");
 
@@ -61,26 +76,31 @@ export default function AdminPage() {
   const [events, setEvents] = useState<AdminEvent[]>([]);
   const [perms, setPerms] = useState<Permission[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
+  const [guestCodes, setGuestCodes] = useState<GuestCodeItem[]>([]);
+  const [gcBusy, setGcBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // login form
   const [email, setEmail] = useState("Vinutnaik60@gmail.com");
   const [password, setPassword] = useState("");
   // event form
-  const [ev, setEv] = useState({ title: "", body: "", kind: "event", pinned: false, is_published: true, media_url: "" });
+  const [ev, setEv] = useState({ title: "", body: "", kind: "event", pinned: false, is_published: true, media_url: "", bg_color: "", bg_media: false });
   const [evFile, setEvFile] = useState<File | null>(null);
+  // guest login form
+  const [gc, setGc] = useState({ label: "", expires_at: "", code: "", plan_code: "", credits: "", unlimited_credits: false });
 
   const isAdmin = Boolean(me?.user.is_admin || me?.user.is_superuser || me?.user.email?.toLowerCase() === "vinutnaik60@gmail.com");
 
   const reload = useCallback(async () => {
-    const [s, u, e, p, pl] = await Promise.all([
+    const [s, u, e, p, pl, g] = await Promise.all([
       api<AdminStats>("/admin/stats"),
       api<{ items: AdminUser[] }>("/admin/users"),
       api<{ items: AdminEvent[] }>("/admin/events"),
       api<{ permissions: Permission[] }>("/admin/permissions"),
       api<{ items: Plan[] }>("/admin/plans"),
+      api<{ items: GuestCodeItem[] }>("/admin/guest-codes").catch(() => ({ items: [] as GuestCodeItem[] })),
     ]);
-    setStats(s); setUsers(u.items); setEvents(e.items); setPerms(p.permissions); setPlans(pl.items);
+    setStats(s); setUsers(u.items); setEvents(e.items); setPerms(p.permissions); setPlans(pl.items); setGuestCodes(g.items);
   }, []);
 
   useEffect(() => {
@@ -136,6 +156,32 @@ export default function AdminPage() {
     catch (e) { push("error", e instanceof Error ? e.message : "Update failed"); }
   };
 
+  const createGuestCode = async (e: React.FormEvent) => {
+    e.preventDefault(); setGcBusy(true);
+    try {
+      await api("/admin/guest-codes", {
+        method: "POST",
+        body: JSON.stringify({
+          label: gc.label || undefined,
+          expires_at: gc.expires_at ? new Date(gc.expires_at).toISOString() : undefined,
+          code: gc.code || undefined,
+          plan_code: gc.unlimited_credits ? undefined : gc.plan_code || undefined,
+          credits: gc.unlimited_credits || gc.plan_code ? undefined : gc.credits ? Number(gc.credits) : undefined,
+          unlimited_credits: gc.unlimited_credits,
+        }),
+      });
+      push("success", "Guest access code created");
+      setGc({ label: "", expires_at: "", code: "", plan_code: "", credits: "", unlimited_credits: false });
+      await reload();
+    } catch (err) { push("error", err instanceof Error ? err.message : "Create failed"); }
+    finally { setGcBusy(false); }
+  };
+
+  const revokeGuestCode = async (id: string) => {
+    try { await api(`/admin/guest-codes/${id}`, { method: "DELETE" }); await reload(); }
+    catch (err) { push("error", err instanceof Error ? err.message : "Revoke failed"); }
+  };
+
   const createEvent = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true);
     try {
@@ -143,9 +189,11 @@ export default function AdminPage() {
       fd.append("title", ev.title); fd.append("body", ev.body); fd.append("kind", ev.kind);
       fd.append("pinned", String(ev.pinned)); fd.append("is_published", String(ev.is_published));
       if (ev.media_url) fd.append("media_url", ev.media_url);
+      if (ev.bg_color) fd.append("bg_color", ev.bg_color);
+      fd.append("bg_media", String(ev.bg_media));
       if (evFile) fd.append("file", evFile);
       await api("/admin/events", { method: "POST", formData: fd });
-      push("success", "Event published"); setEv({ title: "", body: "", kind: "event", pinned: false, is_published: true, media_url: "" }); setEvFile(null);
+      push("success", "Event published"); setEv({ title: "", body: "", kind: "event", pinned: false, is_published: true, media_url: "", bg_color: "", bg_media: false }); setEvFile(null);
       await reload();
     } catch (err) { push("error", err instanceof Error ? err.message : "Create failed"); }
     finally { setBusy(false); }
@@ -195,7 +243,7 @@ export default function AdminPage() {
               <thead className="bg-slate-50 text-left text-xs uppercase tracking-wider text-slate-500 dark:bg-slate-900/50">
                 <tr>
                   <th className="px-3 py-2">User</th><th className="px-3 py-2">Plan</th><th className="px-3 py-2">Role</th>
-                  <th className="px-3 py-2">Status</th><th className="px-3 py-2">Last login</th><th className="px-3 py-2">Last IP</th>
+                  <th className="px-3 py-2">Status</th><th className="px-3 py-2">Last login</th><th className="px-3 py-2">Location</th><th className="px-3 py-2">Last IP</th>
                   <th className="px-3 py-2">Logins</th><th className="px-3 py-2">Actions</th>
                 </tr>
               </thead>
@@ -224,6 +272,9 @@ export default function AdminPage() {
                       {u.is_admin && <Badge tone="brand" className="ml-1">admin</Badge>}
                     </td>
                     <td className="px-3 py-2 text-xs text-slate-500">{fmt(u.last_login_at)}</td>
+                    <td className="px-3 py-2 text-xs text-slate-600 dark:text-slate-400" title="Resolved from the login IP">
+                      {u.last_login_location ?? "—"}
+                    </td>
                     <td className="px-3 py-2 font-mono text-xs text-slate-500">{u.last_ip ?? "—"}</td>
                     <td className="px-3 py-2 text-xs">{u.login_count}</td>
                     <td className="px-3 py-2">
@@ -240,6 +291,73 @@ export default function AdminPage() {
           </div>
         </Card>
 
+        {/* guest login codes */}
+        <Card>
+          <CardHeader title="Guest login · one-time access codes" subtitle="Temporary account + expiry · credit plan or unlimited · shown on the login page" />
+          <form className="mb-4 space-y-2 rounded-lg border border-slate-200 p-3 dark:border-slate-800" onSubmit={createGuestCode}>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <input className="input h-9 flex-1" placeholder="Label (e.g. 'Trial for Acme')" value={gc.label} onChange={(e) => setGc({ ...gc, label: e.target.value })} />
+              <label className="flex items-center gap-1.5">
+                <span className="text-slate-600 dark:text-slate-400">Expires</span>
+                <input type="datetime-local" className="input h-9" required value={gc.expires_at} onChange={(e) => setGc({ ...gc, expires_at: e.target.value })} />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <input className="input h-9 w-44 font-mono uppercase" placeholder="Custom code (optional)" value={gc.code} onChange={(e) => setGc({ ...gc, code: e.target.value })} maxLength={32} />
+              {!gc.unlimited_credits && (
+                <>
+                  <select className="input h-9 w-auto py-0" value={gc.plan_code} onChange={(e) => setGc({ ...gc, plan_code: e.target.value })} title="Credit plan">
+                    <option value="">custom credits / plan…</option>
+                    {plans.map((p) => <option key={p.code} value={p.code}>{p.name}</option>)}
+                  </select>
+                  {!gc.plan_code && (
+                    <input type="number" min={0} className="input h-9 w-32" placeholder="Credits" value={gc.credits} onChange={(e) => setGc({ ...gc, credits: e.target.value })} />
+                  )}
+                </>
+              )}
+              <label className="flex items-center gap-1" title="Unlimited credits for this guest">
+                <input type="checkbox" checked={gc.unlimited_credits} onChange={(e) => setGc({ ...gc, unlimited_credits: e.target.checked })} /> unlimited credits
+              </label>
+            </div>
+            <Button type="submit" loading={gcBusy}><KeyRound className="h-4 w-4" /> Create guest code</Button>
+          </form>
+
+          {guestCodes.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-left text-xs uppercase tracking-wider text-slate-500 dark:bg-slate-900/50">
+                  <tr>
+                    <th className="px-3 py-2">Code</th><th className="px-3 py-2">Label</th><th className="px-3 py-2">Credits</th>
+                    <th className="px-3 py-2">Expires</th><th className="px-3 py-2">Status</th><th className="px-3 py-2"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {guestCodes.map((c) => (
+                    <tr key={c.id}>
+                      <td className="px-3 py-2 font-mono font-semibold text-slate-900 dark:text-white">{c.code}</td>
+                      <td className="px-3 py-2 text-xs text-slate-500">{c.label ?? "—"}</td>
+                      <td className="px-3 py-2 text-xs">
+                        {c.unlimited_credits ? "unlimited" : c.plan_code ? `plan: ${c.plan_code}` : c.credits != null ? c.credits : "free"}
+                      </td>
+                      <td className="px-3 py-2 text-xs text-slate-500">{fmt(c.expires_at)}</td>
+                      <td className="px-3 py-2">
+                        {c.used_at ? <Badge tone="neutral">used</Badge>
+                          : !c.is_active ? <Badge tone="danger">revoked</Badge>
+                          : <Badge tone="success">active</Badge>}
+                      </td>
+                      <td className="px-3 py-2">
+                        {c.is_active && !c.used_at && (
+                          <Button size="sm" variant="outline" onClick={() => void revokeGuestCode(c.id)}>Revoke</Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
         {/* events */}
         <Card>
           <CardHeader title="Daily news & events" subtitle="Admin-published · image / video / audio · shown on user Home" />
@@ -254,6 +372,26 @@ export default function AdminPage() {
               <label className="flex items-center gap-1"><input type="checkbox" checked={ev.is_published} onChange={(e) => setEv({ ...ev, is_published: e.target.checked })} /> published</label>
             </div>
             <input className="input" placeholder="External media URL (optional — image/video/audio link)" value={ev.media_url} onChange={(e) => setEv({ ...ev, media_url: e.target.value })} />
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <label className="flex items-center gap-2">
+                <span className="text-slate-600 dark:text-slate-400">Background color</span>
+                <input
+                  type="color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(ev.bg_color) ? ev.bg_color : "#ffffff"}
+                  onChange={(e) => setEv({ ...ev, bg_color: e.target.value })}
+                  className="h-8 w-12 cursor-pointer rounded border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
+                  title="Card background color on the user Home"
+                />
+                {ev.bg_color && (
+                  <button type="button" className="text-xs text-slate-400 hover:text-slate-600" onClick={() => setEv({ ...ev, bg_color: "" })}>
+                    clear
+                  </button>
+                )}
+              </label>
+              <label className="flex items-center gap-1" title="Use the uploaded/linked image or video as the card background">
+                <input type="checkbox" checked={ev.bg_media} onChange={(e) => setEv({ ...ev, bg_media: e.target.checked })} /> media as background
+              </label>
+            </div>
             <input type="file" accept="image/*,video/*,audio/*" onChange={(e) => setEvFile(e.target.files?.[0] ?? null)} />
             <Button type="submit" loading={busy}><CalendarPlus className="h-4 w-4" /> Add event</Button>
           </form>

@@ -22,6 +22,10 @@ class RefreshIn(BaseModel):
     refresh_token: str
 
 
+class GuestRedeemIn(BaseModel):
+    code: str
+
+
 class TokenOut(BaseModel):
     access_token: str
     refresh_token: str
@@ -34,6 +38,7 @@ class UserOut(BaseModel):
     email: str
     full_name: str
     created_at: datetime
+    is_guest: bool = False
 
     model_config = {"from_attributes": True}
 

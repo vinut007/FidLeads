@@ -32,6 +32,12 @@ class Event(Base, TimestampMixin):
     media_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)  # external link
     media_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     media_content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Admin styling: background color for the card on user Home (hex/rgb/hsl
+    # or a gradient — validated, never a URL, so nothing external is fetched).
+    bg_color: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    # Use the uploaded/linked media as the card background (image covers the
+    # card, video autoplays muted behind the text).
+    bg_media: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

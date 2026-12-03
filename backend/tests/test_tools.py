@@ -57,7 +57,9 @@ def test_text_clean_one_shot_job(auth_client: TestClient):
     csv_res = auth_client.get(f"/api/v1/jobs/{job['id']}/download?format=csv")
     assert csv_res.status_code == 200
     body = csv_res.content.decode("utf-8-sig")
-    assert "cleaned" in body
+    header = body.splitlines()[0].split(",")
+    assert "value" in header, header  # result overwrites the input column
+    assert "cleaned" not in header, header
     assert "Creme brulee" in body
     assert "Munich cafe list" in body
 

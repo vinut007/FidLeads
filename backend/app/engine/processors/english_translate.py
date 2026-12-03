@@ -27,7 +27,7 @@ from app.services.translation import edge_translate
 
 logger = logging.getLogger(__name__)
 
-OUTPUT_COLUMNS = ("Translation", "Status")
+OUTPUT_COLUMNS = ("Status",)
 
 # Status values are factual, not guessed: `unchanged` means the output
 # equals the input (already English, or Google had nothing to say).
@@ -37,9 +37,11 @@ STATUS_FAILED = "failed"
 
 
 def _translate_rows(rows: list[dict[str, Any]], config: dict[str, Any]) -> list[dict[str, Any]]:
-    """Translate every row's text to English; returns one output per input."""
+    """Translate every row's text to English; returns one output per input.
+
+    The English text overwrites the input column in place (no separate
+    output column); only Status is added next to it."""
     input_column = config.get("input_column") or "value"
-    output_column = config.get("output_column") or "Translation"
 
     texts = [str(row.get(input_column) or "") for row in rows]
     try:
@@ -64,17 +66,17 @@ def _translate_rows(rows: list[dict[str, Any]], config: dict[str, Any]) -> list[
         ok = bool(result.get("ok"))
 
         if not source_text.strip():
-            new_row[output_column] = ""
+            new_row[input_column] = ""
             new_row["Status"] = ""
         elif not ok or not translated.strip():
             # Keep the original — a failed row must never be wiped.
-            new_row[output_column] = source_text
+            new_row[input_column] = source_text
             new_row["Status"] = STATUS_FAILED
         elif translated.strip().casefold() == source_text.strip().casefold():
-            new_row[output_column] = translated
+            new_row[input_column] = translated
             new_row["Status"] = STATUS_UNCHANGED
         else:
-            new_row[output_column] = translated
+            new_row[input_column] = translated
             new_row["Status"] = STATUS_TRANSLATED
 
         out.append(new_row)

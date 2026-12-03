@@ -15,8 +15,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.deps import DbDep
-from app.core.errors import AppError, NotFound
-from app.models import AuditLog, Event, Membership, Organization, Plan, Subscription, User
+from app.core.errors import AppError, Conflict, NotFound
+from app.models import AuditLog, Event, GuestCode, Membership, Organization, Plan, Subscription, User
 from app.services.admin import ADMIN_PERMISSIONS, AdminUser, admin_emails
 from app.services.billing import ensure_credits
 
@@ -161,6 +161,7 @@ def _serialize_user(db: Session, user: User, online_cutoff: float) -> dict:
         "credits_available": credits_available,
         "created_at": _aware(user.created_at).isoformat() if _aware(user.created_at) else None,
         "last_login_at": _aware(user.last_login_at).isoformat() if _aware(user.last_login_at) else None,
+        "last_login_location": user.last_login_location,
         "last_seen_at": last_seen.isoformat() if last_seen else None,
         "online": last_seen is not None and last_seen.timestamp() >= online_cutoff,
         "last_ip": last_ip,
@@ -246,6 +247,8 @@ def serialize_event(db: Session, e: Event) -> dict:
         "media_filename": e.media_filename,
         "media_content_type": e.media_content_type,
         "has_upload": bool(e.media_storage_key),
+        "bg_color": e.bg_color,
+        "bg_media": bool(e.bg_media),
         "is_published": e.is_published,
         "pinned": e.pinned,
         "published_at": _aware(e.published_at).isoformat() if _aware(e.published_at) else None,
@@ -261,6 +264,8 @@ class EventPatch(BaseModel):
     media_kind: str | None = None
     is_published: bool | None = None
     pinned: bool | None = None
+    bg_color: str | None = Field(default=None, max_length=160)
+    bg_media: bool | None = None
 
 
 @router.get("/events")
@@ -274,13 +279,119 @@ def admin_patch_event(event_id: str, payload: EventPatch, _: AdminUser, db: DbDe
     e = db.get(Event, event_id)
     if not e:
         raise NotFound("Event not found.")
-    for field in ("title", "body", "kind", "media_url", "media_kind", "is_published", "pinned"):
+    for field in ("title", "body", "kind", "media_url", "media_kind", "is_published", "pinned", "bg_color", "bg_media"):
         val = getattr(payload, field)
         if val is not None or field in payload.model_fields_set:
+            if field == "bg_color":
+                from app.api.v1.events import _safe_bg_color
+
+                val = _safe_bg_color(val)
             setattr(e, field, val)
     db.commit()
     db.refresh(e)
     return serialize_event(db, e)
+
+
+# --------------------------------------------------------------------------
+# Guest login: admin-issued one-time access codes
+# --------------------------------------------------------------------------
+GUEST_UNLIMITED_CREDITS = 1_000_000_000
+_GUEST_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _gen_guest_code(db: Session) -> str:
+    import secrets as _secrets
+
+    for _ in range(50):
+        code = "".join(_secrets.choice(_GUEST_ALPHABET) for _ in range(8))
+        if not db.execute(select(GuestCode).where(GuestCode.code == code)).scalar_one_or_none():
+            return code
+    raise AppError("Could not allocate a unique guest code; retry.", status_code=500)
+
+
+def serialize_guest_code(c: GuestCode) -> dict:
+    return {
+        "id": c.id,
+        "code": c.code,
+        "label": c.label,
+        "expires_at": c.expires_at.isoformat() if c.expires_at else None,
+        "is_active": bool(c.is_active),
+        "plan_code": c.plan_code,
+        "credits": c.credits,
+        "unlimited_credits": bool(c.unlimited_credits),
+        "used_at": c.used_at.isoformat() if c.used_at else None,
+        "used_by": c.used_by,
+        "created_at": c.created_at.isoformat() if c.created_at else None,
+    }
+
+
+class GuestCodeCreate(BaseModel):
+    label: str | None = Field(default=None, max_length=255)
+    expires_at: str  # ISO-8601; admin must set an expiry
+    code: str | None = Field(default=None, max_length=32)  # custom or auto-generated
+    is_active: bool = True
+    plan_code: str | None = None       # e.g. "free"/"pro" — OR custom credits OR unlimited
+    credits: int | None = Field(default=None, ge=0)
+    unlimited_credits: bool = False
+
+
+@router.get("/guest-codes")
+def admin_list_guest_codes(_: AdminUser, db: DbDep) -> dict:
+    codes = db.execute(select(GuestCode).order_by(GuestCode.created_at.desc())).scalars().all()
+    return {"items": [serialize_guest_code(c) for c in codes], "total": len(codes)}
+
+
+@router.post("/guest-codes", status_code=201)
+def admin_create_guest_code(payload: GuestCodeCreate, admin: AdminUser, db: DbDep) -> dict:
+    from datetime import datetime as _dt, timezone as _tz
+
+    try:
+        expires = _dt.fromisoformat(payload.expires_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise AppError("Invalid expires_at; use ISO-8601.", status_code=400)
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=_tz.utc)
+    if expires <= _dt.now(_tz.utc):
+        raise AppError("expires_at must be in the future.", status_code=400)
+
+    code_value = (payload.code or "").strip().upper().replace(" ", "") or _gen_guest_code(db)
+    if db.execute(select(GuestCode).where(GuestCode.code == code_value)).scalar_one_or_none():
+        raise Conflict("A guest code with that value already exists.")
+
+    # A guest workspace can have a subscription plan OR custom credits OR
+    # unlimited — not several. Prefer unlimited, then plan, then credits.
+    plan_code = payload.plan_code or None
+    credits = payload.credits
+    if payload.unlimited_credits:
+        plan_code = None
+        credits = None
+    elif plan_code:
+        credits = None
+
+    c = GuestCode(
+        code=code_value,
+        label=(payload.label or "").strip() or None,
+        created_by=admin.id,
+        expires_at=expires,
+        is_active=bool(payload.is_active),
+        plan_code=plan_code,
+        credits=credits,
+        unlimited_credits=bool(payload.unlimited_credits),
+    )
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return serialize_guest_code(c)
+
+
+@router.delete("/guest-codes/{code_id}")
+def admin_revoke_guest_code(code_id: str, _: AdminUser, db: DbDep) -> dict:
+    c = db.get(GuestCode, code_id)
+    if not c:
+        raise NotFound("Guest code not found.")
+    c.is_active = False
+    db.commit()
+    return {"revoked": True, "id": code_id}
 
 
 @router.delete("/events/{event_id}")

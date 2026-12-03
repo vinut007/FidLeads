@@ -25,7 +25,13 @@ from app.models import Plan, ProcessingJob, Project
 from app.schemas.common import JobListOut, JobOut, MessageOut, ModuleOut, RunToolOut, ToolOut
 from app.services import tools_catalog
 
-router = APIRouter(tags=["Tools"])
+# Text inputs may be up to MAX_UPLOAD_MB: Starlette's default form-field cap
+# is 1 MB, which rejected any pasted input over ~25k lines with
+# 400 "Field exceeded maximum size of 1024KB" before the app ever saw it.
+router = APIRouter(
+    tags=["Tools"],
+    form_limits={"max_part_size": settings.MAX_UPLOAD_MB * 1024 * 1024},
+)
 
 
 def _run_job_background(job_id: str) -> None:
@@ -199,7 +205,6 @@ async def run_tool(
         tool_config[key] = list(default) if isinstance(default, list) else default
 
     input_column = tool_config.get("input_column") or "value"
-    output_column = tool_config.get("output_column") or "cleaned"
 
     # Tools that process a whole record (network I/O, multi-field output)
     # declare a processor in the catalog — it is not client-supplied.
@@ -252,7 +257,7 @@ async def run_tool(
         organization_id=org.id,
         tool=tool_id,
         rows=rows,
-        config={**tool_config, "input_column": input_column, "output_column": output_column},
+        config={**tool_config, "input_column": input_column},
         name=f"{tool['name']} · {len(rows)} records",
         project_id=project_id,
         created_by=membership.user_id,

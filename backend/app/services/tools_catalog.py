@@ -81,11 +81,6 @@ TOOLS: list[dict[str, Any]] = [
                 "label": "Input column (CSV)",
                 "default": "value",
             },
-            "output_column": {
-                "type": "text",
-                "label": "Output column",
-                "default": "cleaned",
-            },
             "include_report": {
                 "type": "boolean",
                 "label": "Include quality report columns",
@@ -127,11 +122,6 @@ TOOLS: list[dict[str, Any]] = [
                 "type": "text",
                 "label": "Text column (CSV)",
                 "default": "value",
-            },
-            "output_column": {
-                "type": "text",
-                "label": "Output column",
-                "default": "Translation",
             },
             "batch_size": {
                 "type": "number",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Annotated, Callable
 
 from fastapi import Depends, Request
@@ -33,13 +34,18 @@ def get_current_user(
     user = db.get(User, payload.get("sub", ""))
     if not user or not user.is_active:
         raise Unauthorized("User not found or inactive.")
+    # Guest sessions end at the admin-set expiry.
+    if user.expires_at is not None:
+        expires = user.expires_at
+        if expires.tzinfo is None:  # sqlite stores naive
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires < datetime.now(timezone.utc):
+            raise Unauthorized("This guest access has expired.")
     user._token_org_id = payload.get("org")  # active org from the token
 
     # Best-effort presence for admin analytics. Throttled (≥60s) so we don't
     # write on every request; failures never block authentication.
     try:
-        from datetime import datetime, timezone
-
         now = datetime.now(timezone.utc)
         last = user.last_seen_at
         if last is not None and last.tzinfo is None:  # sqlite stores naive

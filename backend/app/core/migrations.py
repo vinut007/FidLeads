@@ -18,7 +18,14 @@ _ADD_COLUMNS: dict[str, dict[str, tuple[str, str, str]]] = {
     "users": {
         "is_admin": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT false", ""),
         "last_seen_at": ("TIMESTAMP", "TIMESTAMPTZ", ""),
-    }
+        "last_login_location": ("VARCHAR(255)", "VARCHAR(255)", ""),
+        "is_guest": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT false", ""),
+        "expires_at": ("TIMESTAMP", "TIMESTAMPTZ", ""),
+    },
+    "events": {
+        "bg_color": ("VARCHAR(160)", "VARCHAR(160)", ""),
+        "bg_media": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT false", ""),
+    },
 }
 
 

@@ -29,6 +29,21 @@ events_admin = APIRouter(tags=["Admin Events"])
 
 _MAX_MEDIA_BYTES = 95 * 1024 * 1024  # stay under platform body limits
 
+# Admin-supplied card background: only plain color functions / gradients are
+# allowed — never url() (would fetch an external resource from the browser),
+# never ";" (would smuggle extra declarations).
+_BG_SAFE = re.compile(
+    r"^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/-]+\)"
+    r"|linear-gradient\((?:to [a-z ]+|(?:\d+deg)),?(?:\s*(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/-]+\)|[a-z]+)\s*\d{1,3}%,?)+\))$"
+)
+
+
+def _safe_bg_color(value: str | None) -> str | None:
+    if not value:
+        return None
+    v = value.strip()[:160]
+    return v if _BG_SAFE.match(v) else None
+
 
 def _media_kind(content_type: str | None, filename: str | None) -> str | None:
     ct = (content_type or "").lower()
@@ -66,6 +81,8 @@ def _serialize(e: Event) -> dict:
         "media_kind": e.media_kind,
         "media_url": media_url,
         "media_filename": e.media_filename,
+        "bg_color": e.bg_color,
+        "bg_media": bool(e.bg_media),
         "pinned": e.pinned,
         "published_at": e.published_at.isoformat() if e.published_at else None,
         "created_at": e.created_at.isoformat() if e.created_at else None,
@@ -83,14 +100,24 @@ def list_events(_: CurrentUser, db: DbDep) -> dict:
 
 
 @events_public.get("/{event_id}/media")
-def event_media(event_id: str, _: CurrentUser, db: DbDep):
+def event_media(event_id: str, db: DbDep):
+    # Public on purpose: <img>/<video>/<audio> tags cannot send an
+    # Authorization header, so requiring auth here returned 401 and the
+    # uploaded media never rendered on the home feed. Only *published*
+    # events are exposed; the feed itself still requires login.
     e = db.get(Event, event_id)
-    if not e or not e.media_storage_key:
+    if not e or not e.media_storage_key or not e.is_published:
         raise NotFound("No media for this event.")
     path = ensure_local(e.media_storage_key)
     if path is None:
         raise NotFound("Media file missing.")
-    return FileResponse(path, media_type=e.media_content_type or "application/octet-stream", filename=e.media_filename)
+    return FileResponse(
+        path,
+        media_type=e.media_content_type or "application/octet-stream",
+        filename=e.media_filename,
+        content_disposition_type="inline",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @events_admin.post("/admin/events", status_code=201)
@@ -104,6 +131,8 @@ async def admin_create_event(
     media_kind: str | None = Form(default=None),
     is_published: bool = Form(default=True),
     pinned: bool = Form(default=False),
+    bg_color: str | None = Form(default=None),
+    bg_media: bool = Form(default=False),
     file: UploadFile | None = File(default=None),
 ) -> dict:
     now = datetime.now(timezone.utc)
@@ -114,6 +143,8 @@ async def admin_create_event(
         media_url=media_url or None,
         is_published=is_published,
         pinned=pinned,
+        bg_color=_safe_bg_color(bg_color),
+        bg_media=bool(bg_media),
         published_at=now if is_published else None,
         created_by=admin.id,
     )
