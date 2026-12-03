@@ -36,5 +36,10 @@ def test_admin_system_health_snapshot(auth_client, db_session):
     assert cpu["process_cpu_seconds"] is None or cpu["process_cpu_seconds"] >= 0
 
     mem = body["memory"]
-    for k in ("total_bytes", "available_bytes", "used_bytes"):
+    assert mem["scope"] in ("container", "host")
+    for k in ("total_bytes", "available_bytes", "used_bytes", "host_total_bytes", "host_available_bytes"):
         assert mem[k] is None or mem[k] >= 0
+    # Inside any container the total can never exceed what the host has.
+    if mem["scope"] == "container" and mem["total_bytes"] is not None and mem["host_total_bytes"] is not None:
+        assert mem["total_bytes"] <= mem["host_total_bytes"]
+    assert body["cpu"]["scope"] == "host"

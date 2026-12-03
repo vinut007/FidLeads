@@ -90,8 +90,8 @@ interface GuestCodeItem {
 interface SystemHealth {
   database: { ok: boolean; dialect: string; size_bytes: number | null; table_count: number | null; error: string | null };
   storage: { backend: string; path: string; used_bytes: number; file_count: number };
-  cpu: { logical_cores: number | null; load_avg_1: number | null; load_avg_5: number | null; load_avg_15: number | null; process_cpu_seconds: number | null };
-  memory: { total_bytes: number | null; available_bytes: number | null; used_bytes: number | null };
+  memory: { scope: "container" | "host"; total_bytes: number | null; available_bytes: number | null; used_bytes: number | null; host_total_bytes: number | null; host_available_bytes: number | null };
+  cpu: { scope: "host"; logical_cores: number | null; load_avg_1: number | null; load_avg_5: number | null; load_avg_15: number | null; process_cpu_seconds: number | null };
 }
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString() : "—");
@@ -622,10 +622,12 @@ function AdminSystem() {
           </Card>
 
           <Card>
-            <CardHeader title="Memory (RAM)" subtitle="Host totals from /proc/meminfo" />
+            <CardHeader title="Memory (RAM)" subtitle={`Scope: ${h.memory.scope}${h.memory.scope === "container" ? " (e.g. Render Free 512 MB)" : " (host, no container limit)"}`} />
             {row("Total", formatBytes(h.memory.total_bytes))}
             {row("Available", formatBytes(h.memory.available_bytes))}
             {row("Used", formatBytes(h.memory.used_bytes))}
+            {row("Host total", formatBytes(h.memory.host_total_bytes))}
+            {row("Host available", formatBytes(h.memory.host_available_bytes))}
           </Card>
         </>
       )}
