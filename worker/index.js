@@ -12,8 +12,11 @@ export default {
 
       const headers = new Headers(request.headers);
       headers.delete("host");
+      // Server-to-server hop: never forward the browser's Origin, so the
+      // backend only ever sees same-origin requests (and CORS stays inert).
+      headers.delete("origin");
 
-      const init = { method: request.method, headers, redirect: "manual" };
+      const init = { method: request.method, headers };
       if (request.method !== "GET" && request.method !== "HEAD") {
         // Stream the body straight through (50 MB uploads must not be
         // buffered — Workers only have 128 MB of memory).

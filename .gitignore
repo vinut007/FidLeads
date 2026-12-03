@@ -29,3 +29,6 @@ frontend/fix_toolpage.py
 .idea/
 Thumbs.db
 .DS_Store
+
+# wrangler local state (deploy temp files, cache)
+.wrangler/

@@ -3,6 +3,7 @@
 name = "fidleads"
 main = "index.js"
 compatibility_date = "2026-12-01"
+account_id = "48dc791e0e30ab0f3d8f1f8d37cbfdac"
 
 # Built React app (CI copies frontend/dist here before deploying).
 [assets]
@@ -14,8 +15,9 @@ not_found_handling = "single-page-application"
 
 [build]
 # Runs from the worker/ directory (Workers Builds "root directory").
-# Builds the React app and stages it into ./public.
-command = "cd .. && npm ci --prefix frontend && npm run build --prefix frontend && rm -rf worker/public && mkdir -p worker/public && cp -r frontend/dist/. worker/public/"
+# build.mjs installs deps only when missing (CI), builds the React app and
+# stages it into ./public — no shell rm/cp, so Windows/macOS/Linux all work.
+command = "node build.mjs"
 
 [vars]
 # Backend origin — NO trailing slash. Edit after Render gives you the URL
