@@ -44,11 +44,12 @@ class FakeB2:
                 json={"buckets": [{"bucketId": "bkt-1", "bucketName": "fidleads"}]},
             )
         if path.endswith("b2_get_upload_url"):
+            # Real B2 response shape (token key differs from old docs).
             return httpx.Response(
                 200,
                 json={
                     "uploadUrl": "https://pod.b2.test/upload",
-                    "uploadAuthorizationToken": "up-token",
+                    "authorizationToken": "up-token",
                 },
             )
         if path.endswith("/upload"):
@@ -62,11 +63,15 @@ class FakeB2:
             key = unquote(request.headers["x-bz-file-name"])
             self.files[key] = request.content
             return httpx.Response(200, json={"fileId": "f-1", "fileName": key})
-        if path.endswith("b2_download_file_by_name"):
-            key = request.url.params["fileName"]
-            if key not in self.files:
+        if path.startswith("/file/"):
+            # /file/<bucket>/<fileName...> on the download host.
+            rest = path[len("/file/"):]
+            bucket, _, name = rest.partition("/")
+            if bucket != "fidleads":
+                return httpx.Response(404, text="wrong bucket")
+            if name not in self.files:
                 return httpx.Response(404, text="not found")
-            return httpx.Response(200, content=self.files[key])
+            return httpx.Response(200, content=self.files[name])
         raise AssertionError(f"unexpected request: {request.url}")
 
 

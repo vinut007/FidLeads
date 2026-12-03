@@ -150,9 +150,12 @@ class B2Store:
                 )
                 self._check("get_upload_url", resp)
                 data = resp.json()
+                # The token comes back as `authorizationToken`; older B2
+                # docs named it `uploadAuthorizationToken` — accept both.
                 self._upload_target = (
                     data["uploadUrl"],
-                    data["uploadAuthorizationToken"],
+                    data.get("authorizationToken")
+                    or data["uploadAuthorizationToken"],
                 )
             return self._upload_target
 
@@ -217,9 +220,15 @@ class B2Store:
         """Fetch ``key`` from B2 into ``local_path`` (atomic via .part file)."""
         def op() -> httpx.Response:
             auth = self._authorize()
+            # Private-bucket download: downloadUrl + /file/<bucket>/<name>
+            # with the account authorization token. (The b2api
+            # download-by-name endpoint is not served on current hosts.)
+            url = (
+                f"{auth['downloadUrl']}/file/"
+                f"{self._bucket_name}/{quote(key, safe='/')}"
+            )
             return self._client.get(
-                f"{auth['downloadUrl']}/b2api/v2/b2_download_file_by_name",
-                params={"bucketName": self._bucket_name, "fileName": key},
+                url,
                 headers={"Authorization": auth["authorizationToken"]},
             )
 
