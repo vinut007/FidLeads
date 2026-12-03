@@ -49,6 +49,8 @@ export default function ToolPage() {
   const [results, setResults] = useState<JobResults | null>(null);
   const [history, setHistory] = useState<Job[]>([]);
   const pollRef = useRef<number | null>(null);
+  // localStorage key remembering this tool's last active job across refreshes.
+  const lastKey = `fidleads_last_job_${toolId}`;
 
   // ---- load tool definition + history ------------------------------------
   useEffect(() => {
@@ -65,7 +67,7 @@ export default function ToolPage() {
         setConfig(defaults);
       })
       .catch((e) => setLoadError(e.message));
-    api<{ items: Job[] }>(`/jobs?tool=${toolId}&limit=8`)
+    api<{ items: Job[] }>(`/jobs?tool=${toolId}&limit=50`)
       .then((d) => setHistory(d.items))
       .catch(() => setHistory([]));
   }, [toolId]);
@@ -144,6 +146,7 @@ export default function ToolPage() {
         return;
       }
       setJob(res.job);
+      try { localStorage.setItem(lastKey, res.job.id); } catch { /* private mode */ }
       push("info", res.message);
       startPolling(res.job.id);
     } catch (e) {
@@ -151,6 +154,34 @@ export default function ToolPage() {
       push("error", e instanceof ApiError || e instanceof Error ? e.message : "Run failed.");
     }
   };
+
+  // ---- restore active job across refreshes --------------------------------
+  // Jobs are persisted server-side; re-open the last active job (+results) on
+  // mount and re-attach polling if it's still running, so a refresh never
+  // loses work. History (all jobs, from the DB) stays available regardless.
+  useEffect(() => {
+    if (!toolId) return;
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(`fidleads_last_job_${toolId}`); } catch { /* ignore */ }
+    if (!saved) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const j = await api<Job>(`/jobs/${saved}`);
+        if (cancelled) return;
+        setJob(j);
+        if (j.status === "completed") {
+          const r = await api<JobResults>(`/jobs/${saved}/results?limit=100`);
+          if (!cancelled) setResults(r);
+        } else if (j.status === "queued" || j.status === "running") {
+          startPolling(j.id);
+        }
+      } catch {
+        try { localStorage.removeItem(`fidleads_last_job_${toolId}`); } catch { /* ignore */ }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [toolId, startPolling]);
 
   const cancel = async () => {
     if (!job) return;
@@ -178,6 +209,7 @@ export default function ToolPage() {
   const loadFromHistory = (h: Job) => {
     setResults(null);
     setJob(h);
+    try { localStorage.setItem(lastKey, h.id); } catch { /* ignore */ }
     if (h.status === "completed") {
       void api<JobResults>(`/jobs/${h.id}/results?limit=100`).then(setResults).catch(() => null);
     } else if (h.status === "queued" || h.status === "running") {
