@@ -86,6 +86,14 @@ def admin_stats(_: AdminUser, db: DbDep) -> dict:
     }
 
 
+@router.get("/system-health")
+def admin_system_health(_: AdminUser, db: DbDep) -> dict:
+    """Storage / CPU / RAM / database health for the admin System page."""
+    from app.services.system_health import snapshot
+
+    return snapshot(db)
+
+
 @router.get("/permissions")
 def admin_permissions(_: AdminUser) -> dict:
     return {"permissions": ADMIN_PERMISSIONS}

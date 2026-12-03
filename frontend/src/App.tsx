@@ -19,7 +19,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       {/* Platform admin — separate from the user app. */}
-      <Route path="/Vinut" element={<AdminPage />} />
+      <Route path="/Vinut/*" element={<AdminPage />} />
       <Route path="/app" element={<AppLayout />}>
         <Route index element={<Home />} />
         <Route path="overview" element={<Dashboard />} />
