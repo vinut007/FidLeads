@@ -87,6 +87,12 @@ def require_role(*roles: str) -> Callable:
 
 
 def client_ip(request: Request) -> str:
+    # Prefer Cloudflare's verified real-client header: a direct caller can't
+    # spoof it, unlike the first X-Forwarded-For entry. Fall back to XFF, then
+    # the socket peer. (My CF worker forwards both.)
+    cf = request.headers.get("cf-connecting-ip")
+    if cf and cf.strip():
+        return cf.strip()
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         return forwarded.split(",")[0].strip()
