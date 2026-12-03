@@ -238,6 +238,10 @@ def run_job(db: Session, job_id: str) -> None:
                 task.error = None
                 merged_rows.extend(results)
                 attempt.status = "succeeded"
+                # Increment per succeeded task — never re-sum every task's
+                # result JSON here: that is O(n²) and a 1M-row job (2,000
+                # tasks) would re-parse ~2M JSON blobs just for progress.
+                job.processed_records += len(results)
             except Exception as exc:  # noqa: BLE001 - task-level isolation
                 db.rollback()
                 task.error = f"{type(exc).__name__}: {exc}"
@@ -266,9 +270,8 @@ def run_job(db: Session, job_id: str) -> None:
 
             # Overall progress is the max of task progress and the combined row+title progress
             job.progress = max(task_progress, row_progress + title_progress)
-            job.processed_records = sum(
-                len(json.loads(t.result or "[]")) for t in tasks if t.status == "succeeded"
-            )
+            # processed_records was incremented per succeeded task above; the
+            # final exact recount happens once after the loop.
 
             # Also store the raw extracted_titles count where the frontend can read it
             # We use the job's "config" field to pass this metadata, since there's no
