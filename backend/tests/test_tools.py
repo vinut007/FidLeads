@@ -14,7 +14,9 @@ def test_tool_catalog_lists_modules_and_tools(auth_client: TestClient):
     assert any(t["id"] == "text-clean" and t["available"] for t in tools)
     assert any(t["id"] == "english-translate" and t["available"] for t in tools)
 
-    unavailable = auth_client.get("/api/v1/tools/email-verify").json()
+    assert any(t["id"] == "email-verify" and t["available"] for t in tools)
+
+    unavailable = auth_client.get("/api/v1/tools/no-such-tool-xyz").json()
     assert "error" in unavailable  # 404 for tools not registered yet
 
 

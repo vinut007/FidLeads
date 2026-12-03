@@ -54,6 +54,34 @@ TEXT_CLEAN_DEFAULT_OPS = [
 
 TOOLS: list[dict[str, Any]] = [
     {
+        "id": "email-verify",
+        "module": "email-intelligence",
+        "name": "Email Verification · 10-layer",
+        "phase": 3,
+        "available": True,
+        "credits_per_record": 1,
+        "processor": "email_verify",
+        "description": (
+            "10-layer email verification with honest per-layer results "
+            "(pass/fail/unknown/not_supported — nothing fabricated): "
+            "1 syntax · 2 domain exists · 3 DNS config · 4 MX records · "
+            "5 best-effort SMTP (unknown when outbound SMTP is blocked) · "
+            "6 disposable · 7 role-based · 8 catch-all (best-effort) · "
+            "9 spam-trap (known lists only) · 10 actual mailbox verification "
+            "(not_supported — needs a real email-sending provider + recipient "
+            "confirmation). Keyless DNS-over-HTTPS; per-domain caching."
+        ),
+        "input": {"types": ["text", "csv", "xlsx"], "max_lines": 1000000},
+        "config_schema": {
+            "input_column": {"type": "text", "label": "Email column", "default": "value"},
+            "smtp_check": {
+                "type": "boolean",
+                "label": "Attempt SMTP check (layers 5 & 8)",
+                "default": True,
+            },
+        },
+    },
+    {
         "id": "text-clean",
         "module": "text-intelligence",
         "name": "Text Cleaner (one-shot)",
