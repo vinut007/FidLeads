@@ -28,6 +28,23 @@ class Settings(BaseSettings):
     STORAGE_DIR: str = "./storage"
     MAX_UPLOAD_MB: int = 50
 
+    # --- Static frontend (optional) ---
+    # Directory with the built React app (e.g. /app/frontend/dist). When it
+    # exists, the API serves the SPA too — one origin in production, no CORS.
+    # Empty = API only (development: Vite serves the UI on :5173).
+    FRONTEND_DIST: str = ""
+
+    # --- Object storage for job outputs ---
+    # "local": files under STORAGE_DIR only (development + tests).
+    # "b2":    every output is mirrored to a Backblaze B2 bucket and restored
+    #          from it on demand, so downloads survive hosts with an
+    #          ephemeral filesystem (free-tier containers wipe local files
+    #          on every redeploy / spin-down).
+    STORAGE_BACKEND: str = "local"
+    B2_KEY_ID: str = ""
+    B2_APPLICATION_KEY: str = ""
+    B2_BUCKET_NAME: str = ""
+
     # --- Billing ---
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: str | None = None

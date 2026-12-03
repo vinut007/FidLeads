@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.object_store import get_store
 from app.engine.pipeline import build_pipeline
 from app.models import (
     FileObject,
@@ -372,6 +373,15 @@ def _write_output(
     ).scalar_one_or_none()
     if existing:
         return existing
+
+    # Mirror to the durable backend (e.g. Backblaze B2) so downloads keep
+    # working after the host wipes its ephemeral filesystem. A failure here
+    # fails the job loudly: files that cannot be downloaded later are not
+    # real outputs.
+    store = get_store()
+    if store.remote:
+        store.upload(csv_path, f"outputs/{job.id}.csv")
+        store.upload(json_path, f"outputs/{job.id}.json")
 
     fo = FileObject(
         organization_id=job.organization_id,

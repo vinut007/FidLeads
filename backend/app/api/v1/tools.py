@@ -19,6 +19,7 @@ from app.core.config import settings
 from app.core.deps import CurrentOrg, DbDep, audit, client_ip, enforce_rate_limit
 from app.core.errors import AppError, NotFound
 from app.core.database import SessionLocal
+from app.core.object_store import ensure_local
 from app.engine.job_manager import cancel_job, create_job, run_job
 from app.models import Plan, ProcessingJob, Project
 from app.schemas.common import JobListOut, JobOut, MessageOut, ModuleOut, RunToolOut, ToolOut
@@ -330,8 +331,8 @@ def job_results(
         # Completed with no output (e.g. zero rows): honest empty result,
         # never a 404 — the UI polls this endpoint until it succeeds.
         return {"total": 0, "items": [], "columns": []}
-    path = os.path.join(settings.STORAGE_DIR, "outputs", f"{job.id}.json")
-    if not os.path.exists(path):
+    path = ensure_local(f"outputs/{job.id}.json")
+    if path is None:
         raise NotFound("Output file missing.")
     with open(path, encoding="utf-8") as fh:
         rows = json.load(fh)
@@ -357,13 +358,13 @@ def download(
 
     base = os.path.join(settings.STORAGE_DIR, "outputs", job.id)
     if format == "json":
-        path = f"{base}.json"
-        if not os.path.exists(path):
+        path = ensure_local(f"outputs/{job.id}.json")
+        if path is None:
             raise NotFound("Output file missing.")
         return FileResponse(path, filename=f"{job.tool}-{job.id[:8]}.json", media_type="application/json")
 
-    csv_path = f"{base}.csv"
-    if not os.path.exists(csv_path):
+    csv_path = ensure_local(f"outputs/{job.id}.csv")
+    if csv_path is None:
         raise NotFound("Output file missing.")
 
     if format == "csv":

@@ -1,0 +1,16 @@
+.git
+.github
+**/node_modules
+frontend/dist
+worker/public
+worker/node_modules
+backend/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+backend/storage
+backend/test_fidleads.db
+.env
+**/.env
+.vscode
+.idea

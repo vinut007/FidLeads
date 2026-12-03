@@ -11,6 +11,8 @@ os.environ.setdefault("ENV", "test")
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:5173")
 # .env (test-mode toggle) must never leak into the test suite.
 os.environ["UNLIMITED_CREDITS"] = "false"
+# Static SPA serving must stay off in tests (see test_static_frontend).
+os.environ["FRONTEND_DIST"] = ""
 # The web-contacts tests crawl a local fixture HTTP server on 127.0.0.1.
 os.environ["ALLOW_PRIVATE_FETCH"] = "true"
 

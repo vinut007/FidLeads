@@ -1,0 +1,42 @@
+# FIDLEADS — Render blueprint (Free tier, no credit card required).
+# Walkthrough: DEPLOY.md
+services:
+  - type: web
+    name: fidleads
+    runtime: docker
+    plan: free
+    region: oregon
+    healthCheckPath: /health
+    envVars:
+      - key: ENV
+        value: production
+      # Paste your Neon connection string (DEPLOY.md step 1):
+      # postgresql+psycopg2://USER:PASSWORD@HOST/DB?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      # Your Cloudflare Worker origin (DEPLOY.md step 4), e.g.
+      # https://fidleads.<account>.workers.dev — also used locally on the
+      # Render URL itself; same-origin requests need no CORS.
+      - key: CORS_ORIGINS
+        sync: false
+      - key: FRONTEND_DIST
+        value: /app/frontend/dist
+      - key: STORAGE_DIR
+        value: /app/backend/storage
+      # "local" works immediately but Render wipes local files on every
+      # redeploy/spin-down. Switch to "b2" once the bucket is ready
+      # (DEPLOY.md step 3) so downloads keep working.
+      - key: STORAGE_BACKEND
+        value: local
+      - key: B2_KEY_ID
+        sync: false
+      - key: B2_APPLICATION_KEY
+        sync: false
+      - key: B2_BUCKET_NAME
+        sync: false
+      # false = real credit limits (FREE plan = 100 credits/month).
+      # Set "true" only for a throwaway demo — it disables billing checks.
+      - key: UNLIMITED_CREDITS
+        value: "false"
