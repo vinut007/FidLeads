@@ -65,7 +65,7 @@ TOOLS: list[dict[str, Any]] = [
             "accent normalization, invisible character removal, emoji cleaning and "
             "whitespace collapsing — with a quality score before/after."
         ),
-        "input": {"types": ["text", "csv", "xlsx"], "max_lines": 100000},
+        "input": {"types": ["text", "csv", "xlsx"], "max_lines": 1000000},
         "config_schema": {
             "operations": {
                 "type": "multiselect",
@@ -158,7 +158,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "input": {
             "types": ["text", "csv", "xlsx"],
-            "max_lines": 5000,
+            "max_lines": 1000000,
             "placeholder": "https://example.com\nhttps://company.org",
         },
         "config_schema": {
@@ -212,7 +212,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "input": {
             "types": ["text", "csv", "xlsx"],
-            "max_lines": 5000,
+            "max_lines": 1000000,
             "placeholder": "Acme Industries Pvt Ltd\nGlobex Corporation",
         },
         "config_schema": {
@@ -271,7 +271,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "input": {
             "types": ["text", "csv", "xlsx"],
-            "max_lines": 5000,
+            "max_lines": 1000000,
             "placeholder": "example.com\ncompany.org\nhttps://acme.in/about",
         },
         "config_schema": {
@@ -326,7 +326,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "input": {
             "types": ["text", "csv", "xlsx"],
-            "max_lines": 1000,
+            "max_lines": 1000000,
             "placeholder": "London\nNew York\nTokyo",
         },
         "config_schema": {

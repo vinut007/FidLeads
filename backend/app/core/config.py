@@ -28,7 +28,9 @@ class Settings(BaseSettings):
 
     # --- Storage ---
     STORAGE_DIR: str = "./storage"
-    MAX_UPLOAD_MB: int = 50
+    # 95 MB keeps a multipart upload safely under the Cloudflare Worker's
+    # 100 MB request-body limit (boundary + field headers overhead).
+    MAX_UPLOAD_MB: int = 95
 
     # --- Static frontend (optional) ---
     # Directory with the built React app (e.g. /app/frontend/dist). When it

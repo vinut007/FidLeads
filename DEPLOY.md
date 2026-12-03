@@ -185,8 +185,8 @@ Without it the extractor still works — regex stages always run, and
 | Neon free | 1 GB, 100 CU-hrs/mo, scales to zero | Job payloads (input rows) live in Postgres — a 1M-row job's payload is ~100 MB. |
 | B2 free | 10 GB, egress free up to 3× storage | Years of outputs at hobby scale. |
 | Workers free | 100k req/day, 10 ms CPU, 128 MB RAM | The Worker only relays bytes; your frontend polls ~1 req/1.2 s while a job runs. |
-| Cloudflare request body | 100 MB (free zone) | Covers `MAX_UPLOAD_MB=50`. |
-| Upload size | 50 MB (`MAX_UPLOAD_MB`) | Parsed in memory, rows stored in Postgres. |
+| Cloudflare request body | 100 MB (free zone) | Covers `MAX_UPLOAD_MB=95`. |
+| Upload size | 95 MB (`MAX_UPLOAD_MB`) | Parsed in memory, rows stored in Postgres. |
 
 ### Credits (billing)
 

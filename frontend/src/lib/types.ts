@@ -60,6 +60,8 @@ export interface Tool {
   credits_per_record: number;
   input: { types: string[]; max_lines: number; placeholder?: string };
   config_schema: Record<string, ToolConfigField>;
+  /** Server upload cap in MB (from ToolOut.max_upload_mb). */
+  max_upload_mb?: number;
 }
 
 export interface ModuleInfo {

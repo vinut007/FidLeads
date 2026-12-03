@@ -52,6 +52,49 @@ export default function ToolPage() {
   // localStorage key remembering this tool's last active job across refreshes.
   const lastKey = `fidleads_last_job_${toolId}`;
 
+  // ---- staged progress log ------------------------------------------------
+  // Timestamped lines appended only on real signals: the run request being in
+  // flight, the 202 response (queue + batch counts), status transitions seen
+  // by polling, and 25% milestones. Rendered from the moment "Start
+  // processing" is clicked, so a slow upload / parse / queue never looks like
+  // a hang.
+  const [log, setLog] = useState<{ id: number; at: number; text: string; active: boolean }[]>([]);
+  const logSeqRef = useRef(0);
+  const logStartRef = useRef(Date.now());
+  const phaseRef = useRef("");
+  const milestoneRef = useRef(0);
+  const logTimersRef = useRef<number[]>([]);
+  // Clock tick keeps the active line's elapsed time moving while the run POST
+  // is in flight (no job polling yet to trigger re-renders).
+  const [clock, setClock] = useState(Date.now());
+
+  const pushLog = useCallback((text: string, active = false) => {
+    setLog((prev) => [
+      ...prev.map((e) => (e.active ? { ...e, active: false } : e)),
+      { id: ++logSeqRef.current, at: Date.now(), text, active },
+    ]);
+  }, []);
+
+  const clearLogTimers = useCallback(() => {
+    for (const t of logTimersRef.current) window.clearTimeout(t);
+    logTimersRef.current = [];
+  }, []);
+
+  const resetLog = useCallback(() => {
+    clearLogTimers();
+    setLog([]);
+    logSeqRef.current = 0;
+    logStartRef.current = Date.now();
+    phaseRef.current = "";
+    milestoneRef.current = 0;
+  }, [clearLogTimers]);
+
+  useEffect(() => {
+    if (!busy && job?.status !== "queued" && job?.status !== "running") return;
+    const id = window.setInterval(() => setClock(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [busy, job?.status]);
+
   // ---- load tool definition + history ------------------------------------
   useEffect(() => {
     if (!toolId) return;
@@ -112,6 +155,44 @@ export default function ToolPage() {
     [fetchJob]
   );
 
+  // ---- staged progress log: job status transitions ------------------------
+  useEffect(() => {
+    if (!job) return;
+    const phase: string =
+      job.status === "running" ? (job.progress > 0 ? "processing" : "starting") : job.status;
+    if (phase !== phaseRef.current) {
+      phaseRef.current = phase;
+      milestoneRef.current = Math.floor(job.progress / 25);
+      if (phase === "queued") {
+        pushLog(
+          `Queued — ${job.total_records.toLocaleString("en-IN")} records split into ${job.batch_count} batch${job.batch_count === 1 ? "" : "es"}.`
+        );
+      } else if (phase === "starting") {
+        pushLog("Worker picked up the job — processing batches…");
+      } else if (phase === "processing") {
+        pushLog(
+          `Processing… ${formatNumber(job.processed_records)} / ${formatNumber(job.total_records)} records (${job.progress}%).`
+        );
+      } else if (phase === "completed") {
+        pushLog(`Completed — ${formatNumber(job.processed_records)} records ready to download.`);
+      } else if (phase === "failed") {
+        pushLog(job.error || "Processing failed.");
+      } else if (phase === "canceled") {
+        pushLog("Job canceled.");
+      }
+      return;
+    }
+    if (job.status === "running" && job.progress > 0) {
+      const milestone = Math.floor(job.progress / 25);
+      if (milestone > milestoneRef.current) {
+        milestoneRef.current = milestone;
+        pushLog(
+          `${milestone * 25}% — ${formatNumber(job.processed_records)} / ${formatNumber(job.total_records)} records done.`
+        );
+      }
+    }
+  }, [job, pushLog]);
+
   // ---- run ----------------------------------------------------------------
   const lineCount = useMemo(
     () => inputText.split("\n").filter((l) => l.trim()).length,
@@ -128,8 +209,55 @@ export default function ToolPage() {
       push("error", "Choose a file to upload.");
       return;
     }
+    if (inputTab === "text" && tool.input.max_lines && lineCount > tool.input.max_lines) {
+      push(
+        "error",
+        `Input has ${lineCount.toLocaleString("en-IN")} records — this tool accepts up to ${tool.input.max_lines.toLocaleString("en-IN")} per run. Split it into smaller files.`
+      );
+      return;
+    }
+    if (
+      inputTab === "file" &&
+      file &&
+      tool.max_upload_mb &&
+      file.size > tool.max_upload_mb * 1024 * 1024
+    ) {
+      push(
+        "error",
+        `File is ${(file.size / 1048576).toFixed(1)} MB — the limit is ${tool.max_upload_mb} MB.`
+      );
+      return;
+    }
     setBusy(true);
     setResults(null);
+    setJob(null);
+    resetLog();
+    // Stage 1 — request in flight: upload + server-side parse/queue.
+    pushLog(
+      inputTab === "file" && file
+        ? `Uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`
+        : `Sending ${formatNumber(lineCount)} record${lineCount === 1 ? "" : "s"} to the server…`,
+      true
+    );
+    // Real follow-ups for the phase the server is actually in while the POST
+    // is still open (parse → credit check → batch insert).
+    logTimersRef.current.push(
+      window.setTimeout(
+        () =>
+          pushLog(
+            "Parsing input and building batches on the server — large files can take a minute…",
+            true
+          ),
+        3000
+      ),
+      window.setTimeout(
+        () =>
+          pushLog(
+            "Still working — keep this tab open; queueing up to 1M records can take a while.",
+            true
+          ),
+        15000)
+    );
     try {
       const fd = new FormData();
       fd.append("config", JSON.stringify(config));
@@ -139,19 +267,31 @@ export default function ToolPage() {
         method: "POST",
         formData: fd,
       });
+      clearLogTimers();
       // Handle case where res.job is missing or null
       if (!res?.job) {
+        pushLog(res?.message || "Job creation failed — no job returned.");
         push("error", res?.message || "Job creation failed — no job returned.");
         setBusy(false);
         return;
       }
+      // Stage 2 — accepted: real numbers straight from the 202 response.
+      pushLog(
+        `Queued — ${res.job.total_records.toLocaleString("en-IN")} records split into ${res.job.batch_count} batch${res.job.batch_count === 1 ? "" : "es"}.`
+      );
+      phaseRef.current = "queued";
+      milestoneRef.current = 0;
       setJob(res.job);
       try { localStorage.setItem(lastKey, res.job.id); } catch { /* private mode */ }
       push("info", res.message);
+      setBusy(false);
       startPolling(res.job.id);
     } catch (e) {
+      clearLogTimers();
+      const msg = e instanceof ApiError || e instanceof Error ? e.message : "Run failed.";
+      pushLog(msg);
       setBusy(false);
-      push("error", e instanceof ApiError || e instanceof Error ? e.message : "Run failed.");
+      push("error", msg);
     }
   };
 
@@ -208,6 +348,7 @@ export default function ToolPage() {
 
   const loadFromHistory = (h: Job) => {
     setResults(null);
+    resetLog();
     setJob(h);
     try { localStorage.setItem(lastKey, h.id); } catch { /* ignore */ }
     if (h.status === "completed") {
@@ -303,6 +444,12 @@ export default function ToolPage() {
                       ? ` — up to ${formatNumber(tool.input.max_lines)} per run`
                       : ""}
                   </p>
+                  {tool.input.max_lines > 0 && lineCount > tool.input.max_lines && (
+                    <p className="mt-1 text-xs font-medium text-red-500">
+                      Over the {formatNumber(tool.input.max_lines)}-record limit — split this
+                      input before starting.
+                    </p>
+                  )}
                 </>
               ) : (
                 <div
@@ -341,7 +488,7 @@ export default function ToolPage() {
                         onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                       />
                       <p className="mt-2 text-[11px] text-slate-400">
-                        Max {50} MB · .csv .tsv .txt .json .xlsx
+                        Max {tool.max_upload_mb ?? 95} MB · .csv .tsv .txt .json .xlsx
                         {tool.input.max_lines
                           ? ` · up to ${formatNumber(tool.input.max_lines)} records`
                           : ""}
@@ -384,42 +531,93 @@ export default function ToolPage() {
             )}
           </div>
 
-          {/* Progress */}
-          {job && (
+          {/* Progress + staged log */}
+          {(busy || job || log.length > 0) && (
             <Card>
               <CardHeader
                 title="3 · Processing"
-                subtitle={`Job ${job.id.slice(0, 8)} · ${job.batch_count} batch${job.batch_count === 1 ? "" : "es"}`}
-                action={<Badge tone={statusTone[job.status] ?? "neutral"}>{job.status}</Badge>}
+                subtitle={
+                  job
+                    ? `Job ${job.id.slice(0, 8)} · ${job.batch_count} batch${job.batch_count === 1 ? "" : "es"}`
+                    : busy
+                      ? "Starting your run…"
+                      : "Run status"
+                }
+                action={
+                  <Badge tone={job ? (statusTone[job.status] ?? "neutral") : busy ? "info" : "danger"}>
+                    {job ? job.status : busy ? "starting" : "error"}
+                  </Badge>
+                }
               />
               <div className="space-y-3">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span>
-                    {formatNumber(job.processed_records)} / {formatNumber(job.total_records)} records
-                  </span>
-                  <span className="tabular-nums font-medium">{job.progress}%</span>
-                </div>
-                <ProgressBar
-                  value={job.progress}
-                  tone={job.status === "failed" ? "warning" : job.status === "completed" ? "success" : "brand"}
-                />
-                {job.started_at && (
-                  <div className="mt-2 text-xs text-slate-400 dark:text-slate-500">
-                    {job.status === "running" && (
-                      <span>{formatDuration(Date.now() - new Date(job.started_at).getTime())}</span>
+                {job && (
+                  <>
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span>
+                        {formatNumber(job.processed_records)} / {formatNumber(job.total_records)} records
+                      </span>
+                      <span className="tabular-nums font-medium">{job.progress}%</span>
+                    </div>
+                    <ProgressBar
+                      value={job.progress}
+                      tone={job.status === "failed" ? "warning" : job.status === "completed" ? "success" : "brand"}
+                    />
+                    {job.started_at && (
+                      <div className="mt-2 text-xs text-slate-400 dark:text-slate-500">
+                        {job.status === "running" && (
+                          <span>{formatDuration(Date.now() - new Date(job.started_at).getTime())}</span>
+                        )}
+                        {job.finished_at && job.status !== "running" && (
+                          <span>{formatDuration(new Date(job.finished_at).getTime() - new Date(job.started_at).getTime())}</span>
+                        )}
+                      </div>
                     )}
-                    {job.finished_at && job.status !== "running" && (
-                      <span>{formatDuration(new Date(job.finished_at).getTime() - new Date(job.started_at).getTime())}</span>
-                    )}
+                  </>
+                )}
+
+                {/* Staged log: every line is a real signal, timestamped from click. */}
+                {log.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-900/60">
+                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Progress log
+                    </p>
+                    <ul className="space-y-1.5">
+                      {log.map((e) => (
+                        <li key={e.id} className="flex items-baseline gap-2 font-mono text-[11px]">
+                          <span className="w-12 shrink-0 tabular-nums text-slate-400">
+                            +{((e.at - logStartRef.current) / 1000).toFixed(1)}s
+                          </span>
+                          <span
+                            className={clsx(
+                              "flex flex-wrap items-center gap-1.5",
+                              e.active
+                                ? "font-medium text-brand-600 dark:text-brand-400"
+                                : /\b(fail|error|exceed|invalid)\b/i.test(e.text)
+                                  ? "text-red-600 dark:text-red-400"
+                                  : "text-slate-600 dark:text-slate-300"
+                            )}
+                          >
+                            {e.active && <Spinner className="h-3 w-3" />}
+                            <span>{e.text}</span>
+                            {e.active && (
+                              <span className="tabular-nums text-slate-400">
+                                {formatDuration(clock - e.at).replace(" elapsed", "")}
+                              </span>
+                            )}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
-                {job.status === "failed" && (
+
+                {job?.status === "failed" && (
                   <div className="flex items-start gap-2 rounded-lg bg-red-50 p-3 text-xs text-red-700 dark:bg-red-500/10 dark:text-red-300">
                     <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>{job.error || "The job failed. Please try again."}</span>
                   </div>
                 )}
-                {job.status === "completed" && (
+                {job?.status === "completed" && (
                   <div className="flex items-start gap-2 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>

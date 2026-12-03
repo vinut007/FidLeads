@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
+
 
 class MessageOut(BaseModel):
     message: str
@@ -31,6 +33,8 @@ class ToolOut(BaseModel):
     credits_per_record: int = 0
     input: dict[str, Any] = {}
     config_schema: dict[str, Any] = {}
+    # Server's upload cap, exposed so the UI never hardcodes a stale number.
+    max_upload_mb: int = Field(default_factory=lambda: settings.MAX_UPLOAD_MB)
 
 
 class JobOut(BaseModel):
