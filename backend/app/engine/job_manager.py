@@ -306,23 +306,25 @@ def run_job(db: Session, job_id: str) -> None:
             return
 
         failed = sum(1 for t in tasks if t.status == "failed")
-        if failed and not merged_rows:
-            job.status = "failed"
-            job.error = "All batches failed."
-        else:
-            job.status = "completed"
-            job.progress = 100.0
         job.finished_at = utcnow()
         job.processed_records = sum(
             len(json.loads(t.result or "[]")) for t in tasks if t.status == "succeeded"
         )
-        db.commit()
 
-        # Completed jobs always get an output file (even when empty) so
-        # /results never 404s — the UI polls it until it succeeds.
-        if job.status == "completed":
+        if failed and not merged_rows:
+            job.status = "failed"
+            job.error = "All batches failed."
+            db.commit()
+        else:
+            # Write the output BEFORE flipping status, and commit both in one
+            # go: a poller must never observe "completed" while output_file_id
+            # is still NULL. (The B2 mirror takes a second, and /results +
+            # /download both key off output_file_id — racing them returned
+            # empty results / "no_output" on the live deployment.)
             output_file = _write_output(db, job, merged_rows)
             job.output_file_id = output_file.id
+            job.status = "completed"
+            job.progress = 100.0
             if merged_rows:
                 _consume_credits(db, job)
             db.commit()
