@@ -214,20 +214,14 @@ def admin_patch_user(user_id: str, payload: UserPatch, admin: AdminUser, db: DbD
         org = _user_org(db, user.id)
         if not org:
             raise AppError("User has no workspace to set a plan on.", status_code=400)
-        plan = db.execute(select(Plan).where(Plan.code == payload.plan_code)).scalar_one_or_none()
-        if not plan:
+        # Validate the plan exists, then grant_plan: sets plan + tops up the
+        # current-period credit bucket to the plan's monthly allowance. (A bare
+        # plan_id change does NOT raise `available` — that was the bug.)
+        if not db.execute(select(Plan).where(Plan.code == payload.plan_code)).scalar_one_or_none():
             raise NotFound(f"Unknown plan '{payload.plan_code}'.")
-        sub = db.execute(
-            select(Subscription).where(Subscription.organization_id == org.id)
-            .order_by(Subscription.created_at.desc())
-        ).scalars().first()
-        if sub:
-            sub.plan_id = plan.id
-            sub.status = "active"
-        else:
-            sub = Subscription(organization_id=org.id, plan_id=plan.id, status="active", billing_interval="monthly")
-            db.add(sub)
-        ensure_credits(db, org.id, plan)
+        from app.services import billing as billing_service
+
+        billing_service.grant_plan(db, org.id, payload.plan_code)
 
     db.commit()
     db.refresh(user)
