@@ -25,9 +25,17 @@ async def lifespan(_: FastAPI):
 
     # Dev convenience: create tables if they don't exist (Alembic owns prod migrations).
     Base.metadata.create_all(engine)
+    # Safety net for DBs created before a column existed (no migrations run).
+    from app.core.migrations import ensure_schema
+
+    ensure_schema(engine)
     db = SessionLocal()
     try:
         seed_plans(db)
+        # Flag allowlisted admin emails (e.g. Vinutnaik60@gmail.com) as admin.
+        from app.services.admin import seed_admin
+
+        seed_admin(db)
     finally:
         db.close()
     yield

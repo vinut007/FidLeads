@@ -8,6 +8,9 @@ account_id = "48dc791e0e30ab0f3d8f1f8d37cbfdac"
 # Built React app (CI copies frontend/dist here before deploying).
 [assets]
 directory = "./public"
+# Required so the Worker can call env.ASSETS.fetch() for non-/api routes
+# (run_worker_first means the Worker handles every request).
+binding = "ASSETS"
 # The Worker runs for every request so /api can be proxied; everything
 # else is served from ./public with an SPA fallback to index.html.
 run_worker_first = true

@@ -81,6 +81,11 @@ def register(payload: RegisterIn, request: Request, db: DbDep) -> TokenOut:
         full_name=payload.full_name.strip(),
         email_verified_at=None,
     )
+    # Platform admin if the email is allowlisted (e.g. Vinutnaik60@gmail.com).
+    from app.services.admin import admin_emails
+
+    if email in admin_emails():
+        user.is_admin = True
     db.add(user)
     db.flush()
 

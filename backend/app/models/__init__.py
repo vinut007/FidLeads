@@ -4,6 +4,7 @@ from app.models.automation import WorkflowDefinition, WorkflowExecution
 from app.models.base import Base, TimestampMixin, new_id, utcnow
 from app.models.billing import Invoice, Plan, Subscription, UsageCredit
 from app.models.data import BusinessRecord, ExtractedContact
+from app.models.events import Event
 from app.models.governance import AuditLog, Notification
 from app.models.identity import Membership, Organization, User
 from app.models.processing import ProcessingJob, ProcessingTask, TaskAttempt, Worker
@@ -16,6 +17,7 @@ __all__ = [
     "Base",
     "BusinessRecord",
     "Dataset",
+    "Event",
     "ExtractedContact",
     "FileObject",
     "Invoice",

@@ -33,11 +33,12 @@ export interface NavItem {
   moduleId?: string;
 }
 
-const groups: { title: string; items: NavItem[] }[] = [
+export const groups: { title: string; items: NavItem[] }[] = [
   {
     title: "Workspace",
     items: [
-      { id: "overview", label: "Overview", path: "/app", icon: LayoutDashboard },
+      { id: "home", label: "Home", path: "/app", icon: LayoutDashboard },
+      { id: "overview", label: "Overview", path: "/app/overview", icon: LayoutDashboard },
     ],
   },
   {

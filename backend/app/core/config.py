@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Comma list of platform-admin emails (+ users.is_admin flag).
+    ADMIN_EMAILS: str = "vinutnaik60@gmail.com"
 
     # --- Database ---
     DATABASE_URL: str = "postgresql+psycopg2://fidleads:fidleads@localhost:5432/fidleads"

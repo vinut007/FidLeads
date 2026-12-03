@@ -34,6 +34,22 @@ def get_current_user(
     if not user or not user.is_active:
         raise Unauthorized("User not found or inactive.")
     user._token_org_id = payload.get("org")  # active org from the token
+
+    # Best-effort presence for admin analytics. Throttled (≥60s) so we don't
+    # write on every request; failures never block authentication.
+    try:
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        last = user.last_seen_at
+        if last is not None and last.tzinfo is None:  # sqlite stores naive
+            last = last.replace(tzinfo=timezone.utc)
+        if last is None or (now - last).total_seconds() > 60:
+            user.last_seen_at = now
+            db.commit()
+    except Exception:  # noqa: BLE001 - presence is non-critical
+        db.rollback()
+
     return user
 
 

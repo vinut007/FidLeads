@@ -5,6 +5,9 @@ export interface User {
   email: string;
   full_name: string;
   created_at: string;
+  is_active?: boolean;
+  is_admin?: boolean;
+  is_superuser?: boolean;
 }
 
 export interface Organization {
