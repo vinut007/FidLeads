@@ -1,0 +1,27 @@
+# --- Secrets (never commit) ---
+.env
+
+# --- Python ---
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# --- Backend runtime data ---
+backend/debug.db
+backend/storage/
+
+# --- Node / frontend ---
+frontend/node_modules/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
+
+# --- Temp scripts ---
+frontend/fix_toolpage.py
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
