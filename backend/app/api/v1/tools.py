@@ -253,6 +253,9 @@ async def run_tool(
     )
 
     needed = staged.row_count
+    # The engine must clean the column that actually exists: staging never
+    # adds one, so a missing header falls back to the file's first column.
+    input_column = staged.input_column
 
     try:
         # Credit check (one credit per record for Phase 1 tools).

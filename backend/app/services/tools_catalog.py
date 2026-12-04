@@ -111,8 +111,11 @@ TOOLS: list[dict[str, Any]] = [
             },
             "include_report": {
                 "type": "boolean",
-                "label": "Include quality report columns",
-                "default": True,
+                "label": (
+                    "Include quality report columns "
+                    "(adds _quality_before, _quality_after, _recommendations)"
+                ),
+                "default": False,
             },
             "batch_size": {"type": "number", "label": "Batch size", "default": 500, "min": 1},
         },
@@ -264,8 +267,15 @@ TOOLS: list[dict[str, Any]] = [
                 "label": "Polite delay between lookups (ms)",
                 "default": 500,
             },
+            "workers": {
+                "type": "number",
+                "label": "Parallel lookups (1-40)",
+                "default": 16,
+                "min": 1,
+                "max": 40,
+            },
             "timeout": {"type": "number", "label": "Request timeout (s)", "default": 15},
-            "batch_size": {"type": "number", "label": "Batch size", "default": 20, "min": 1},
+            "batch_size": {"type": "number", "label": "Batch size", "default": 200, "min": 1},
         },
     },
     {

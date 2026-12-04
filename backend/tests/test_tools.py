@@ -20,6 +20,89 @@ def test_tool_catalog_lists_modules_and_tools(auth_client: TestClient):
     assert "error" in unavailable  # 404 for tools not registered yet
 
 
+def test_text_clean_overwrites_the_existing_column_only(auth_client: TestClient):
+    """No extra column is ever produced: the existing column is overwritten.
+
+    The configured input column (`notes`) already exists, so it is cleaned
+    in place. Output headers must match the input headers exactly — no
+    invented `value`/`cleaned` column, no quality-report columns.
+    """
+    csv_input = (
+        "id,notes\r\n"
+        "1,  CrÃ©me brÃ»lÃ©e \u200b is great \r\n"
+        "2,Munich cafÃ© list  \r\n"
+    )
+    res = auth_client.post(
+        "/api/v1/tools/text-clean/run",
+        data={
+            "config": '{"input_column": "notes",'
+                      ' "operations": ["text.fix_mojibake",'
+                      ' "text.normalize_accents", "text.remove_invisible",'
+                      ' "text.collapse_whitespace"]}'
+        },
+        files={"file": ("notes.csv", csv_input.encode("utf-8"), "text/csv")},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()["job"]
+    assert job["total_records"] == 2
+
+    for _ in range(20):
+        detail = auth_client.get(f"/api/v1/jobs/{job['id']}").json()
+        if detail["status"] in ("completed", "failed", "canceled"):
+            break
+        import time
+
+        time.sleep(0.1)
+    assert detail["status"] == "completed", detail.get("error")
+
+    body = auth_client.get(
+        f"/api/v1/jobs/{job['id']}/download?format=csv"
+    ).content.decode("utf-8-sig")
+    header = body.splitlines()[0].split(",")
+    assert header == ["id", "notes"], header  # exactly the input columns
+    assert "value" not in header
+    assert "_quality_before" not in header
+    assert "_quality_after" not in header
+    assert "_recommendations" not in header
+    assert "Creme brulee is great" in body
+    assert "Munich cafe list" in body
+    assert "CrÃ©me" not in body
+
+
+def test_text_clean_missing_column_uses_first_column_not_a_new_one(
+    auth_client: TestClient,
+):
+    """A configured header that is absent must not be invented as a column.
+
+    The file's first column is cleaned in place and the output keeps the
+    original headers only.
+    """
+    csv_input = "headline,tag\r\n  CrÃ©me brÃ»lÃ©e \u200b ok ,x\r\n"
+    res = auth_client.post(
+        "/api/v1/tools/text-clean/run",
+        data={"config": '{"input_column": "value"}'},
+        files={"file": ("t.csv", csv_input.encode("utf-8"), "text/csv")},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()["job"]
+
+    for _ in range(20):
+        detail = auth_client.get(f"/api/v1/jobs/{job['id']}").json()
+        if detail["status"] in ("completed", "failed", "canceled"):
+            break
+        import time
+
+        time.sleep(0.1)
+    assert detail["status"] == "completed", detail.get("error")
+
+    body = auth_client.get(
+        f"/api/v1/jobs/{job['id']}/download?format=csv"
+    ).content.decode("utf-8-sig")
+    header = body.splitlines()[0].split(",")
+    assert header == ["headline", "tag"], header  # no invented `value`
+    assert "Creme brulee ok" in body
+
+
 def test_text_clean_one_shot_job(auth_client: TestClient):
     input_text = "\n".join(
         [

@@ -31,9 +31,11 @@ import base64
 import difflib
 import html
 import json
+import queue
 import random
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -327,11 +329,70 @@ def name_ratio(a: str, b: str) -> float:
 # --------------------------------------------------------------------------
 
 
-def _session() -> requests.Session:
+def _new_session() -> requests.Session:
     s = requests.Session()
     if settings.PROXY_URL:
         s.proxies = {"http": settings.PROXY_URL, "https": settings.PROXY_URL}
     return s
+
+
+def _session() -> requests.Session:
+    return _new_session()
+
+
+# --------------------------------------------------------------------------
+# session pool: one HTTPS handshake per worker, not per record
+# --------------------------------------------------------------------------
+
+# A brand-new Session per record re-does DNS + TCP + TLS for every lookup
+# (3-5 connections per company), which dominated the per-record latency.
+# Sessions are checked out of this pool for the duration of one record and
+# handed back afterwards, so a worker thread keeps its keep-alive sockets
+# across a whole batch — and across batches, since the pool outlives them.
+_SESSION_POOL: queue.Queue[requests.Session] = queue.Queue(maxsize=128)
+_MAX_POOLED_SESSIONS = 128
+
+
+def _checkout_session() -> requests.Session:
+    try:
+        return _SESSION_POOL.get_nowait()
+    except queue.Empty:
+        return _new_session()
+
+
+def _checkin_session(session: requests.Session) -> None:
+    try:
+        _SESSION_POOL.put_nowait(session)
+    except queue.Full:
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# One record used to cost 3-5 *serial* round trips (Maps overlay, Wikidata
+# x2, SERP, escalated SERP) ≈ 2.7 s of wall time even with zero delays.
+# The Maps overlay, Wikidata and the SERP are independent endpoints, so a
+# small shared pool runs them side by side and the record only waits for
+# the slowest one instead of the sum of all of them. Tasks check their own
+# session out/in — requests.Session is not thread-safe.
+_STAGE1_POOL = ThreadPoolExecutor(max_workers=32, thread_name_prefix="cuf-lookup")
+
+
+def _wikidata_task(company: str, timeout: float) -> tuple[str | None, str, float]:
+    session = _checkout_session()
+    try:
+        return wikidata_lookup(session, company, timeout)
+    finally:
+        _checkin_session(session)
+
+
+def _search_task(company: str, timeout: float) -> tuple[list[str], bool]:
+    session = _checkout_session()
+    try:
+        return bing_search_urls(session, company, timeout)
+    finally:
+        _checkin_session(session)
 
 
 def bing_overlay_lookup(
@@ -521,32 +582,47 @@ def process_company_url(row: dict[str, Any], config: dict[str, Any]) -> dict[str
         out.update(url="", score="", match="", source="", status="NO COMPANY NAME")
         return out
 
-    session = _session()
+    session = _checkout_session()
+    wd_future = None
+    search_future = None
     try:
+        # Wikidata and the SERP are independent of the Maps overlay: start
+        # them now and collect whatever is still needed below, so the record
+        # costs max(overlay, wikidata, search) instead of their sum.
+        if use_wikidata:
+            wd_future = _STAGE1_POOL.submit(_wikidata_task, company, timeout)
+        if use_search:
+            search_future = _STAGE1_POOL.submit(_search_task, company, timeout)
+
         name, site, source, rate_limited = bing_overlay_lookup(session, company, timeout)
         # Wikidata runs even when search may hit: a near-exact entity label
         # (e.g. "Reliance Industries" -> ril.com) beats a subsidiary page
         # that merely scores well on domain tokens.
         wd_url, wd_ratio = None, 0.0
-        if not site and use_wikidata:
-            wd_url, _label, wd_ratio = wikidata_lookup(session, company, timeout)
+        urls: list[str] = []
         search_site = None
-        if not site and use_search:
-            urls, rl = bing_search_urls(session, company, timeout)
-            rate_limited = rate_limited or rl
-            search_site, _ = (
-                pick_best_url(company, urls, threshold) if urls else (None, 0.0)
-            )
-            if not search_site:
-                # Bing feeds decoy SERPs to datacenter IPs for some queries;
-                # the escalated query usually comes back real.
-                urls2, rl2 = bing_search_urls(
-                    session, f"{company} official website", timeout
-                )
-                rate_limited = rate_limited or rl2
+        if not site:
+            # The overlay already answered: don't wait for the lookups that
+            # were started in parallel — they are simply discarded.
+            if wd_future is not None:
+                wd_url, _label, wd_ratio = wd_future.result()
+            if search_future is not None:
+                urls, rl = search_future.result()
+                rate_limited = rate_limited or rl
+            if use_search:
                 search_site, _ = (
-                    pick_best_url(company, urls2, threshold) if urls2 else (None, 0.0)
+                    pick_best_url(company, urls, threshold) if urls else (None, 0.0)
                 )
+                if not search_site:
+                    # Bing feeds decoy SERPs to datacenter IPs for some queries;
+                    # the escalated query usually comes back real.
+                    urls2, rl2 = bing_search_urls(
+                        session, f"{company} official website", timeout
+                    )
+                    rate_limited = rate_limited or rl2
+                    search_site, _ = (
+                        pick_best_url(company, urls2, threshold) if urls2 else (None, 0.0)
+                    )
         if not site:
             if wd_url and wd_ratio >= 0.85:
                 site, source = wd_url, "wikidata"
@@ -581,8 +657,45 @@ def process_company_url(row: dict[str, Any], config: dict[str, Any]) -> dict[str
     except Exception as exc:  # noqa: BLE001 - isolate one record
         out.update(url="", score="", match="", source="", status=f"ERROR: {type(exc).__name__}")
     finally:
-        session.close()
+        _checkin_session(session)
 
     if delay > 0:
         time.sleep(random.uniform(delay * 0.6, delay * 1.4))
     return out
+
+
+# --------------------------------------------------------------------------
+# batch entry point: overlap the network waits
+# --------------------------------------------------------------------------
+
+# One record costs 2-5 round trips (Maps overlay, Wikidata x2, web search
+# plus its escalation), each spent almost entirely waiting on the network.
+# Processing them one at a time topped out well under 1 record/s; a pool of
+# worker threads keeps many lookups in flight at once. Sessions are checked
+# out per record from the pool above, so no session is shared between
+# threads (requests.Session is not thread-safe).
+URL_BATCH_WORKERS = 16
+MAX_URL_BATCH_WORKERS = 40
+
+
+def process_batch(
+    rows: list[dict[str, Any]], config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Look up a whole batch concurrently (see URL_BATCH_WORKERS).
+
+    ``config["workers"]`` tunes the pool per run (clamped to 1..40); the
+    output keeps the input order no matter which lookup finishes first.
+    """
+    if len(rows) <= 1:
+        return [process_company_url(row, config) for row in rows]
+
+    workers = int(
+        _clamp(config.get("workers"), 1, MAX_URL_BATCH_WORKERS, URL_BATCH_WORKERS)
+    )
+    workers = min(workers, len(rows))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda row: process_company_url(row, config), rows))
+
+
+# The engine looks for this attribute to batch a whole task payload.
+process_company_url.process_batch = process_batch  # type: ignore[attr-defined]

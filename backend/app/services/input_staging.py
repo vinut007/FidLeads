@@ -40,6 +40,10 @@ class StagedInput:
     path: str
     row_count: int
     columns: list[str]
+    # The column that actually holds the text to process. It is the
+    # configured input_column when that header exists, otherwise the
+    # file's first column — never a newly invented one.
+    input_column: str
 
 
 def _too_many(max_lines: int) -> AppError:
@@ -92,21 +96,16 @@ def _iter_csv(
             str(h).strip() if h is not None and str(h).strip() else f"col_{i}"
             for i, h in enumerate(header)
         ]
-        fallback = header[0] if input_column not in header else None
         width = len(header)
         for values in reader:
             if _blank_row(values):
                 continue
-            row = {
+            # Never invent a column: when the configured input column is
+            # absent the first column is cleaned in place (see stage_input).
+            yield {
                 header[i]: (values[i] if i < len(values) else "")
                 for i in range(width)
             }
-            if fallback:
-                # Same fallback the old parser had: when the configured
-                # column is absent, use the first column, but keep the
-                # original columns untouched.
-                row[input_column] = row.get(fallback, "")
-            yield row
     finally:
         try:
             wrapper.detach()
@@ -130,20 +129,16 @@ def _iter_xlsx_openpyxl(
             str(h) if h is not None and str(h).strip() else f"col_{i}"
             for i, h in enumerate(header)
         ]
-        fallback = header[0] if input_column not in header and header else None
         width = len(header)
         for values in rows:
             if _blank_row(values):
                 continue
-            row = {
+            yield {
                 header[i]: (
                     "" if i >= len(values) or values[i] is None else values[i]
                 )
                 for i in range(width)
             }
-            if fallback:
-                row[input_column] = row.get(fallback, "")
-            yield row
     finally:
         wb.close()
 
@@ -172,18 +167,14 @@ def _iter_xlsx_calamine(
         str(h) if h is not None and str(h).strip() else f"col_{i}"
         for i, h in enumerate(header)
     ]
-    fallback = header[0] if input_column not in header and header else None
     width = len(header)
     for values in rows:
         if _blank_row(values):
             continue
-        row = {
+        yield {
             header[i]: ("" if i >= len(values) or values[i] is None else values[i])
             for i in range(width)
         }
-        if fallback:
-            row[input_column] = row.get(fallback, "")
-        yield row
 
 
 def _iter_xlsx(file: UploadFile, input_column: str) -> Iterator[dict[str, Any]]:
@@ -317,12 +308,21 @@ def stage_input(
     path = os.path.join(staging_dir(), f"{uuid.uuid4().hex}.jsonl.gz")
     count = 0
     columns: list[str] = []
+    resolved = input_column
     try:
         with gzip.open(
             path, "wt", encoding="utf-8", compresslevel=1
         ) as out:
             for row in rows:
-                if not str(row.get(input_column) or "").strip():
+                if count == 0:
+                    # No extra column is ever created: if the configured
+                    # header is missing, the first column is the one that
+                    # gets cleaned (and overwritten) in place.
+                    if input_column not in row:
+                        resolved = next(iter(row), input_column)
+                    else:
+                        resolved = input_column
+                if not str(row.get(resolved) or "").strip():
                     continue
                 if max_lines is not None and count >= max_lines:
                     raise _too_many(max_lines)
@@ -338,4 +338,6 @@ def stage_input(
     if count == 0:
         discard(path)
         raise AppError("No processable records found in the input.")
-    return StagedInput(path=path, row_count=count, columns=columns)
+    return StagedInput(
+        path=path, row_count=count, columns=columns, input_column=resolved
+    )

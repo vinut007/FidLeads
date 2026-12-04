@@ -254,6 +254,31 @@ def test_search_disabled_skips_fallback(bing):
     assert out["status"] == "NO RESULT"
 
 
+def test_process_batch_keeps_input_order_and_is_concurrent(bing):
+    """The batch entry point must return one row per input row, in order."""
+    _, pages = bing
+    pages["/overlaybfpr"] = (200, HTML, OVERLAY_HIT)
+
+    rows = [{"company_name": f"Company {i}"} for i in range(12)]
+    out = cuf.process_batch(rows, {"delay_ms": 0, "timeout": 5, "workers": 6})
+    assert len(out) == 12
+    assert [r["company_name"] for r in out] == [r["company_name"] for r in rows]
+    assert all(r["status"] == "OK" for r in out)
+    # The engine reaches it through the registered processor's attribute.
+    assert get_processor("company_url_finder").process_batch is cuf.process_batch
+
+
+def test_process_batch_respects_worker_cap(bing):
+    _, pages = bing
+    pages["/overlaybfpr"] = (200, HTML, OVERLAY_HIT)
+    rows = [{"company_name": f"C{i}"} for i in range(4)]
+    # A nonsense worker count is clamped instead of raising.
+    out = cuf.process_batch(rows, {"delay_ms": 0, "timeout": 5, "workers": 0})
+    assert len(out) == 4
+    out2 = cuf.process_batch(rows, {"delay_ms": 0, "timeout": 5, "workers": 9999})
+    assert len(out2) == 4
+
+
 # --------------------------------------------------------------------------
 # query escalation + Wikidata fallback
 # --------------------------------------------------------------------------

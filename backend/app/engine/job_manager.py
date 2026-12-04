@@ -174,7 +174,9 @@ def run_job(db: Session, job_id: str) -> None:
             config_get(job, "operation_configs", {}),
         )
     )
-    include_report = bool(config_get(job, "include_report", True))
+    # Off by default: the cleaned value overwrites `input_column` and no
+    # extra columns are emitted unless the user opts in.
+    include_report = bool(config_get(job, "include_report", False))
 
     merged_rows: list[dict[str, Any]] = []
     task_stmt = (
@@ -461,7 +463,7 @@ def _run_staged_job(
         if processor is not None
         else None
     )
-    include_report = bool(job_config.get("include_report", True))
+    include_report = bool(job_config.get("include_report", False))
     input_column = job_config.get("input_column") or "value"
 
     try:
