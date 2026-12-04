@@ -463,7 +463,9 @@ TOOLS: list[dict[str, Any]] = [
             "resolved to their best listing. Keyless global quotes from "
             "Yahoo Finance's public endpoint. Some exchanges are delayed and "
             "the public feed is not licensed for commercial redistribution — "
-            "use a licensed market-data provider if you need redistribution rights."
+            "use a licensed market-data provider if you need redistribution rights. "
+            "Very large lists are network-bound: rows the feed throttles are "
+            "reported as RATE LIMITED instead of being guessed."
         ),
         "input": {
             "types": ["text", "csv", "xlsx"],
