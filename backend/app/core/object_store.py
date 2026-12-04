@@ -222,10 +222,20 @@ class B2Store:
                 "X-Bz-Content-Sha1": digest,
             }
             if body is not None:
-                return self._client.post(upload_url, headers=headers, content=body)
+                return self._client.post(
+                    upload_url,
+                    headers=headers,
+                    content=body,
+                    timeout=httpx.Timeout(600.0),
+                )
             headers["Content-Length"] = str(size)
             with open(local_path, "rb") as fh:
-                return self._client.post(upload_url, headers=headers, content=fh)
+                return self._client.post(
+                    upload_url,
+                    headers=headers,
+                    content=fh,
+                    timeout=httpx.Timeout(600.0),
+                )
 
         self._call("upload", op)
         logger.info("object store: uploaded %s (%d bytes)", key, size)

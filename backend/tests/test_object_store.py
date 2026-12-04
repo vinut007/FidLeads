@@ -61,7 +61,7 @@ class FakeB2:
             # A checksum must always accompany the bytes.
             assert request.headers["x-bz-content-sha1"]
             key = unquote(request.headers["x-bz-file-name"])
-            self.files[key] = request.content
+            self.files[key] = request.read()
             return httpx.Response(200, json={"fileId": "f-1", "fileName": key})
         if path.startswith("/file/"):
             # /file/<bucket>/<fileName...> on the download host.
@@ -130,6 +130,25 @@ def test_b2_retries_transient_upload_failure(fake_b2, tmp_path):
 
     assert len(fake_b2.upload_requests) == 2  # one 500, then success
     assert fake_b2.files["outputs/x.csv"] == b"row\n"
+
+
+def test_b2_upload_streams_large_output(fake_b2, tmp_path):
+    """Outputs above 8 MB must stream from disk, not load into RAM.
+
+    A 1M-row CSV can be hundreds of MB; ``fh.read()`` + one bytes body was
+    another way to OOM the 512 MB instance.
+    """
+    src = tmp_path / "big.csv"
+    payload = b"a,b\n" + b"1,2\n" * (2 * 1024 * 1024)  # ~10 MB
+    src.write_bytes(payload)
+    assert len(payload) > 8 * 1024 * 1024
+
+    get_store().upload(str(src), "outputs/big.csv")
+
+    assert fake_b2.files["outputs/big.csv"] == payload
+    request = fake_b2.upload_requests[-1]
+    assert request.headers["content-length"] == str(len(payload))
+    assert request.headers["x-bz-content-sha1"]
 
 
 def test_b2_missing_file_fails_honestly(fake_b2, tmp_path):
