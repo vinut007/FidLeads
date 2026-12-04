@@ -289,10 +289,17 @@ def verify_email(address: str, *, allow_smtp: bool = True) -> dict[str, Any]:
         and layers["5_smtp_ok"]["status"] != FAIL
     )
     layers_passed = sum(1 for v in layers.values() if v["status"] == PASS)
+    layers_unknown = sum(1 for v in layers.values() if v["status"] == UNKNOWN)
+    layers_not_supported = sum(
+        1 for v in layers.values() if v["status"] == NOT_SUPPORTED
+    )
     return {
         "email": original,
         "domain": domain,
         "layers": layers,
         "layers_passed": layers_passed,
+        "layers_total": len(layers),
+        "layers_unknown": layers_unknown,
+        "layers_not_supported": layers_not_supported,
         "verdict": "deliverable_likely" if core_ok else "risky_or_invalid",
     }

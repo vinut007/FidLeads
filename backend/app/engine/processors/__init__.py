@@ -46,6 +46,7 @@ from app.engine.processors import company_url_finder  # noqa: E402,F401  (side e
 from app.engine.processors import email_verify  # noqa: E402,F401  (side effect)
 from app.engine.processors import english_translate  # noqa: E402,F401  (side effect)
 from app.engine.processors import job_title_extractor  # noqa: E402,F401  (side effect)
+from app.engine.processors import stock_prices  # noqa: E402,F401  (side effect)
 from app.engine.processors import web_contacts  # noqa: E402,F401  (side effect)
 
 __all__ = [

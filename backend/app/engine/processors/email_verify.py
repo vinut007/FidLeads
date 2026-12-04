@@ -28,6 +28,15 @@ def process_email_verify(row: dict[str, Any], config: dict[str, Any]) -> dict[st
         detail = layers[key].get("detail", "")
         new_row[f"ev_{key}"] = status if not detail else f"{status}: {detail}"
     new_row["ev_layers_passed"] = result["layers_passed"]
+    new_row["ev_layers_total"] = result["layers_total"]
+    # One glanceable cell: "6/10 pass · 3 unknown · 1 not_supported".
+    # The host cannot test SMTP (Render Free blocks 25/465/587), so a
+    # valid address tops out at 6 passes here — that is not a failure.
+    new_row["ev_layers_summary"] = (
+        f"{result['layers_passed']}/{result['layers_total']} pass"
+        f" · {result['layers_unknown']} unknown"
+        f" · {result['layers_not_supported']} not_supported"
+    )
     new_row["ev_verdict"] = result["verdict"]
     new_row["ev_domain"] = result["domain"]
     return new_row

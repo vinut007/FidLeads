@@ -25,7 +25,7 @@ MODULES: list[dict[str, Any]] = [
     {"id": "job-intelligence", "name": "Job Intelligence", "phase": 4, "icon": "briefcase",
      "description": "Extract, normalize and classify job titles and descriptions."},
     {"id": "company-intelligence", "name": "Company Intelligence", "phase": 4, "icon": "building",
-     "description": "Enrich, standardize and deduplicate company data."},
+     "description": "Enrich companies: official websites, global stock quotes, firmographics and deduplication."},
     {"id": "data-extraction", "name": "Data Extraction", "phase": 4, "icon": "scan",
      "description": "Extract text, tables and structured data from files and websites."},
     {"id": "file-conversion", "name": "File Conversion", "phase": 4, "icon": "repeat",
@@ -438,6 +438,53 @@ TOOLS: list[dict[str, Any]] = [
                 "type": "number",
                 "label": "Batch size (headlines per batch)",
                 "default": 1000,
+                "min": 1,
+            },
+        },
+    },
+    {
+        "id": "stock-price-finder",
+        "module": "company-intelligence",
+        "name": "Global Stock Price Finder",
+        "phase": 4,
+        "available": True,
+        "processor": "stock_price",
+        "credits_per_record": 1,
+        "description": (
+            "Give it ticker symbols from any exchange — AAPL, RELIANCE.NS, "
+            "7203.T, 0700.HK, SHEL.L, SAP.DE, 005930.KS, BTC-USD, ^NSEI — "
+            "or company names like 'Reliance Industries', and get the latest "
+            "quote back in one run: company name, exchange, currency, price, "
+            "change and %, previous close, open, day high/low, 52-week "
+            "high/low, 50/200-day averages, volume, market cap, shares "
+            "outstanding, trailing/forward P/E, EPS, dividend yield, "
+            "price-to-book, bid/ask, quote type, market state and quote time. "
+            "Symbols may be written as NSE:RELIANCE or RELIANCE.NS; names are "
+            "resolved to their best listing. Keyless global quotes from "
+            "Yahoo Finance's public endpoint. Some exchanges are delayed and "
+            "the public feed is not licensed for commercial redistribution — "
+            "use a licensed market-data provider if you need redistribution rights."
+        ),
+        "input": {
+            "types": ["text", "csv", "xlsx"],
+            "max_lines": 1000000,
+            "placeholder": "AAPL\nRELIANCE.NS\n7203.T\n0700.HK\nBTC-USD",
+        },
+        "config_schema": {
+            "input_column": {
+                "type": "text",
+                "label": "Ticker column (CSV)",
+                "default": "symbol",
+            },
+            "resolve_names": {
+                "type": "boolean",
+                "label": "Resolve company names (and suffix-less tickers) to a listing",
+                "default": True,
+            },
+            "batch_size": {
+                "type": "number",
+                "label": "Batch size (symbols per batch)",
+                "default": 50,
                 "min": 1,
             },
         },
