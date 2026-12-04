@@ -491,6 +491,120 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "id": "linkedin-job-finder",
+        "module": "job-intelligence",
+        "name": "LinkedIn Job Finder",
+        "phase": 4,
+        "available": True,
+        "processor": "linkedin_jobs",
+        "bill_per_input": True,
+        "credits_per_record": 1,
+        "description": (
+            "Find live LinkedIn postings by company, job title and location. "
+            "Paste companies (or the text format 'Company | Job Title | "
+            "Location'), or upload a CSV with company/title/location columns; "
+            "every matched posting becomes a row with job title, company, "
+            "location, posted date, job URL and a company-match score. "
+            "Optionally fetch each posting's full description, seniority, "
+            "employment type, job function, industries, skills, salary, "
+            "experience and education. Uses LinkedIn's public guest endpoint "
+            "— no login, cookie, key or paid API. LinkedIn throttles "
+            "anonymous traffic hard: requests are spaced 1.5 s apart, a "
+            "throttled edge host is rotated, and if every host refuses the "
+            "run pauses; affected searches are reported as RATE LIMITED or "
+            "PARTIAL instead of being guessed, so wait a minute and rerun "
+            "those rows. Billing is per submitted search (one input row), not "
+            "per job returned. Keep lists small (tens to a few hundred "
+            "searches per run). Public guest data is not a licensed feed; "
+            "respect LinkedIn's terms when reusing it."
+        ),
+        "input": {
+            "types": ["text", "csv", "tsv", "xlsx"],
+            "max_lines": 1000000,
+            "placeholder": (
+                "Google | Software Engineer | India\n"
+                "Microsoft | Data Scientist | United States\n"
+                "Amazon | Business Analyst | Bengaluru\n"
+                "Infosys"
+            ),
+        },
+        "config_schema": {
+            "input_column": {
+                "type": "text",
+                "label": "Company / search column (CSV) — repo: COMPANY_NAME",
+                "default": "COMPANY_NAME",
+            },
+            "title_column": {
+                "type": "text",
+                "label": "Job title column (optional)",
+                "default": "title",
+            },
+            "location_column": {
+                "type": "text",
+                "label": "Location column (optional) — repo: COUNTRY",
+                "default": "COUNTRY",
+            },
+            "default_title": {
+                "type": "text",
+                "label": "Title / keywords for every search (optional)",
+                "default": "",
+            },
+            "default_location": {
+                "type": "text",
+                "label": "Location for every search (optional)",
+                "default": "",
+            },
+            "match_company": {
+                "type": "boolean",
+                "label": (
+                    "Only keep jobs at the input company "
+                    "(turn off to search by job title instead)"
+                ),
+                "default": True,
+            },
+            "company_threshold": {
+                "type": "number",
+                "label": "Company name match threshold (%)",
+                "default": 80,
+                "min": 0,
+                "max": 100,
+            },
+            "fetch_details": {
+                "type": "boolean",
+                "label": (
+                    "Fetch full job details (description, seniority, skills — "
+                    "one extra request per job)"
+                ),
+                "default": False,
+            },
+            "max_jobs": {
+                "type": "number",
+                "label": "Maximum jobs per search",
+                "default": 25,
+                "min": 1,
+                "max": 100,
+            },
+            "posted_within": {
+                "type": "number",
+                "label": "Posted within days (0 = any time)",
+                "default": 0,
+                "min": 0,
+                "max": 365,
+            },
+            "remote_only": {
+                "type": "boolean",
+                "label": "Remote jobs only",
+                "default": False,
+            },
+            "batch_size": {
+                "type": "number",
+                "label": "Searches per batch (requests are serialised — keep small)",
+                "default": 1,
+                "min": 1,
+            },
+        },
+    },
 ]
 
 
