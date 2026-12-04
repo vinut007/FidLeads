@@ -36,6 +36,17 @@ async def lifespan(_: FastAPI):
         from app.services.admin import seed_admin
 
         seed_admin(db)
+
+        # In-process background jobs die with the process. Never leave a
+        # previous deploy's job advertised as `running` forever.
+        from app.engine.job_manager import recover_interrupted_jobs
+
+        interrupted = recover_interrupted_jobs(db)
+        if interrupted:
+            logger.warning(
+                "Recovered %d interrupted job(s) as failed at startup.",
+                interrupted,
+            )
     finally:
         db.close()
     yield

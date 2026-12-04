@@ -10,6 +10,7 @@ import csv
 import gzip
 import io
 import json
+import logging
 import os
 import socket
 import traceback
@@ -31,6 +32,9 @@ from app.models import (
     UsageCredit,
     Worker,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -553,33 +557,82 @@ def _run_staged_job(
             pass
 
     job = db.get(ProcessingJob, job.id)
+    db.refresh(job)
     job.processed_records = produced_count
     job.failed_records = failed
     job.finished_at = utcnow()
 
-    if cancelled:
+    if cancelled or job.status == "canceled":
+        # Canceled in the last batch window: never resurrect the job.
+        job.status = "canceled"
+        job.progress = min(float(job.progress or 0.0), 99.9)
+        job.finished_at = utcnow()
         db.commit()
+        try:
+            os.unlink(csv_path)
+        except OSError:
+            pass
         return
 
+    # Finalization is the phase that used to strand jobs: B2 upload, credit
+    # accounting and the final commit were outside every try/except, so a
+    # single 503 from object storage left the job `running` at 99.9%
+    # forever and an in-flight cancel was overwritten by `completed`.
+    # Everything below has a terminal path now, and cancellation is
+    # re-checked after the (possibly slow) remote upload.
     job.progress = 100.0
-    if produced_count and os.path.exists(csv_path):
-        output_file = _register_csv_output(db, job, csv_path)
-        job.output_file_id = output_file.id
-        job.status = "completed"
-        _consume_credits(db, job)
-    else:
-        job.status = "completed"
-
-    # Keep the result count for /results and drop the staging path now that
-    # the file is gone.
     try:
-        cfg = json.loads(job.config or "{}")
-    except (TypeError, ValueError):
-        cfg = {}
-    cfg["_result_rows"] = produced_count
-    cfg.pop("_input_path", None)
-    job.config = json.dumps(cfg, default=str)
-    db.commit()
+        output_file = None
+        if produced_count and os.path.exists(csv_path):
+            output_file = _register_csv_output(db, job, csv_path)
+
+        # The upload may take seconds/minutes; a user may have canceled in
+        # the meantime. Read the committed status (a full refresh would drop
+        # the processed/failed counters still pending in this session).
+        committed_status = db.execute(
+            select(ProcessingJob.status).where(ProcessingJob.id == job.id)
+        ).scalar_one_or_none()
+        if committed_status == "canceled":
+            job.status = "canceled"
+            job.progress = min(float(job.progress or 0.0), 99.9)
+            job.finished_at = utcnow()
+            db.commit()
+            try:
+                os.unlink(csv_path)
+            except OSError:
+                pass
+            return
+
+        if output_file is not None:
+            job.output_file_id = output_file.id
+        else:
+            job.output_file_id = None
+
+        # Keep the result count for /results and drop the staging path now
+        # that the file is gone.
+        try:
+            cfg = json.loads(job.config or "{}")
+        except (TypeError, ValueError):
+            cfg = {}
+        cfg["_result_rows"] = produced_count
+        cfg.pop("_input_path", None)
+        job.config = json.dumps(cfg, default=str)
+        job.status = "completed"
+        job.error = None
+        _consume_credits(db, job)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - must never leave `running`
+        db.rollback()
+        job = db.get(ProcessingJob, job.id)
+        if job.status == "canceled":
+            job.finished_at = utcnow()
+            db.commit()
+            return
+        job.status = "failed"
+        job.progress = min(float(job.progress or 0.0), 99.9)
+        job.error = f"Output finalization failed: {type(exc).__name__}: {exc}"
+        job.finished_at = utcnow()
+        db.commit()
 
 
 def _register_csv_output(
@@ -595,7 +648,18 @@ def _register_csv_output(
 
     store = get_store()
     if store.remote:
-        store.upload(csv_path, key)
+        try:
+            store.upload(csv_path, key)
+        except Exception as exc:  # noqa: BLE001 - local output is still valid
+            # B2 intermittently answers 503 after its own retries. Do not
+            # fail a job whose rows are already on disk: the local CSV still
+            # serves /results and /download for this instance. Log it so the
+            # storage hiccup is visible instead of silent.
+            logger.warning(
+                "object store mirror failed for %s: %s (serving local output)",
+                key,
+                exc,
+            )
 
     fo = FileObject(
         organization_id=job.organization_id,
@@ -702,6 +766,37 @@ def _consume_credits(db: Session, job: ProcessingJob) -> None:
     if credit and credit.available >= cost:
         credit.consumed += cost
         job.credits_consumed = cost
+
+
+def recover_interrupted_jobs(db: Session) -> int:
+    """Fail queued/running jobs left behind by a previous process.
+
+    Jobs execute as in-process background tasks, so a deploy, free-plan
+    spin-down or crash kills them. Without this, the row stays `running`
+    forever at 99.9% and /results + /download reject it. Called once at
+    startup, before the app accepts traffic.
+    """
+    jobs = (
+        db.execute(
+            select(ProcessingJob).where(
+                ProcessingJob.status.in_(["queued", "running"])
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not jobs:
+        return 0
+    for job in jobs:
+        job.status = "failed"
+        job.progress = min(float(job.progress or 0.0), 99.9)
+        job.error = (
+            "Interrupted by a server restart before completion. "
+            "Please run the job again."
+        )
+        job.finished_at = utcnow()
+    db.commit()
+    return len(jobs)
 
 
 def cancel_job(db: Session, job: ProcessingJob) -> ProcessingJob:

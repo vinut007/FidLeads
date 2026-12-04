@@ -11,19 +11,18 @@ import gzip
 import io
 import json
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.models import ProcessingTask
+from app.models import ProcessingJob, ProcessingTask
 from app.services.input_staging import discard, stage_input
 
 
 def _wait(client: TestClient, job_id: str, attempts: int = 200) -> dict:
-    import time
-
     detail: dict = {}
     for _ in range(attempts):
         detail = client.get(f"/api/v1/jobs/{job_id}").json()
@@ -150,6 +149,123 @@ def test_streamed_xlsx_runs_per_row_processor(auth_client):
     assert "Department" in results["columns"]
     assert results["items"][0]["Primary Title"]
     assert results["items"][0]["position"].startswith("Senior Software")
+
+
+def test_streamed_job_completes_when_remote_mirror_fails(auth_client, monkeypatch):
+    """A B2 503 during finalization must not strand a finished job.
+
+    Production job 194277c1 hit exactly this: rows were processed, B2's
+    upload answered 503 after retries, the exception escaped the background
+    task, and the job advertised `running` at 99.9% forever.
+    """
+    from app.core.object_store import StorageError
+    from app.engine import job_manager
+
+    class BrokenStore:
+        remote = True
+
+        def upload(self, path: str, key: str) -> None:
+            raise StorageError("B2 upload failed after 3 attempts: HTTP 503")
+
+    monkeypatch.setattr(job_manager, "get_store", lambda: BrokenStore())
+    body = "value\n" + "\n".join(f"row {i}" for i in range(12)) + "\n"
+    res = auth_client.post(
+        "/api/v1/tools/text-clean/run",
+        data={
+            "config": json.dumps(
+                {
+                    "operations": ["text.collapse_whitespace"],
+                    "batch_size": 5,
+                    "include_report": False,
+                }
+            )
+        },
+        files={"file": ("input.csv", body.encode(), "text/csv")},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()["job"]
+
+    detail = _wait(auth_client, job["id"])
+    assert detail["status"] == "completed", detail.get("error")
+    assert detail["progress"] == 100.0
+
+    # Local output still serves results and downloads for this instance.
+    results = auth_client.get(
+        f"/api/v1/jobs/{job['id']}/results?limit=5"
+    ).json()
+    assert results["total"] == 12
+    assert results["items"][0]["value"] == "row 0"
+    csv_res = auth_client.get(f"/api/v1/jobs/{job['id']}/download?format=csv")
+    assert csv_res.status_code == 200
+
+
+def test_cancel_during_finalization_is_not_overwritten(auth_client, monkeypatch):
+    """Cancel wins if it lands while output registration is in flight."""
+    from types import SimpleNamespace
+
+    from app.engine import job_manager
+
+    def fake_register(db, job, csv_path):
+        job.status = "canceled"
+        db.commit()
+        return SimpleNamespace(id="fake-output-file")
+
+    monkeypatch.setattr(job_manager, "_register_csv_output", fake_register)
+    body = "value\n" + "\n".join(f"row {i}" for i in range(6)) + "\n"
+    res = auth_client.post(
+        "/api/v1/tools/text-clean/run",
+        data={
+            "config": json.dumps(
+                {
+                    "operations": ["text.collapse_whitespace"],
+                    "batch_size": 2,
+                    "include_report": False,
+                }
+            )
+        },
+        files={"file": ("input.csv", body.encode(), "text/csv")},
+    )
+    assert res.status_code == 202, res.text
+    job = res.json()["job"]
+
+    detail = _wait(auth_client, job["id"])
+    assert detail["status"] == "canceled", detail.get("error")
+    assert detail["progress"] < 100.0
+
+
+def test_recover_interrupted_jobs_marks_them_failed(auth_client, db_session):
+    """A previous process's queued/running job must never stay running."""
+    from app.engine.job_manager import recover_interrupted_jobs
+
+    job = db_session.get(
+        ProcessingJob,
+        auth_client.post(
+            "/api/v1/tools/text-clean/run",
+            data={
+                "input_text": "a\nb",
+                "config": json.dumps(
+                    {
+                        "operations": ["text.collapse_whitespace"],
+                        "batch_size": 1,
+                        "include_report": False,
+                    }
+                ),
+            },
+        ).json()["job"]["id"],
+    )
+    _wait(auth_client, job.id)
+    db_session.refresh(job)
+    job.status = "running"
+    job.progress = 99.9
+    job.finished_at = None
+    db_session.commit()
+
+    assert recover_interrupted_jobs(db_session) >= 1
+    db_session.refresh(job)
+    assert job.status == "failed"
+    assert "restart" in (job.error or "").lower()
+    assert job.finished_at is not None
+    assert job.progress < 100.0
 
 
 def test_stage_input_streams_counts_and_enforces_cap(tmp_path, monkeypatch):

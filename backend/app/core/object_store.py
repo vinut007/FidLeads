@@ -76,7 +76,14 @@ class B2Store:
         self._key_id = key_id
         self._application_key = application_key
         self._bucket_name = bucket_name
-        self._client = client or httpx.Client(timeout=httpx.Timeout(120.0))
+        # Metadata/auth calls must fail fast: B2 occasional 5xx or egress
+        # stalls used to keep a finished job in `running` for minutes.
+        # Large uploads override the write/read budget per request.
+        self._client = client or httpx.Client(
+            timeout=httpx.Timeout(
+                connect=5.0, read=30.0, write=30.0, pool=5.0
+            )
+        )
         self._retry_delays = retry_delays
         self._lock = threading.RLock()
         self._auth: dict[str, Any] | None = None
@@ -222,11 +229,14 @@ class B2Store:
                 "X-Bz-Content-Sha1": digest,
             }
             if body is not None:
+                # Small files should never hold finalization for minutes.
                 return self._client.post(
                     upload_url,
                     headers=headers,
                     content=body,
-                    timeout=httpx.Timeout(600.0),
+                    timeout=httpx.Timeout(
+                        connect=5.0, read=60.0, write=60.0, pool=5.0
+                    ),
                 )
             headers["Content-Length"] = str(size)
             with open(local_path, "rb") as fh:
@@ -234,7 +244,9 @@ class B2Store:
                     upload_url,
                     headers=headers,
                     content=fh,
-                    timeout=httpx.Timeout(600.0),
+                    timeout=httpx.Timeout(
+                        connect=5.0, read=600.0, write=600.0, pool=5.0
+                    ),
                 )
 
         self._call("upload", op)
