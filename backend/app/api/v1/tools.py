@@ -11,7 +11,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func, select
 from starlette.concurrency import run_in_threadpool
 
@@ -24,6 +24,8 @@ from app.engine.job_manager import cancel_job, create_job, run_job
 from app.models import Plan, ProcessingJob, Project
 from app.schemas.common import JobListOut, JobOut, MessageOut, ModuleOut, RunToolOut, ToolOut
 from app.services import tools_catalog
+from app.services.input_staging import discard as discard_staged
+from app.services.input_staging import stage_input
 
 # Text inputs may be up to MAX_UPLOAD_MB: Starlette's default form-field cap
 # is 1 MB, which rejected any pasted input over ~25k lines with
@@ -40,6 +42,24 @@ def _run_job_background(job_id: str) -> None:
         run_job(db, job_id)
     finally:
         db.close()
+
+
+def _csv_as_json_array(path: str):
+    """Yield a JSON array from a CSV file without materialising it in RAM."""
+
+    def gen():
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            yield "["
+            first = True
+            for row in reader:
+                if not first:
+                    yield ","
+                first = False
+                yield json.dumps(dict(row), ensure_ascii=False)
+            yield "]"
+
+    return gen()
 
 
 def _parse_input(
@@ -219,62 +239,71 @@ async def run_tool(
     else:
         tool_config.pop("bill_per_input", None)
 
-    # Parse in a worker thread: reading a large upload must never block
-    # the event loop (that froze the whole API on a 37 MB XLSX).
+    # Stream the upload to disk in a worker thread: building a 1M-row list
+    # in RAM OOM-killed the 512 MB free instance mid-request (the browser
+    # saw a 502 after parsing for minutes). Parsing itself must never block
+    # the event loop either.
     max_lines = (tool.get("input") or {}).get("max_lines")
-    rows = await run_in_threadpool(
-        _parse_input, input_text, file, input_column, max_lines
+    staged = await run_in_threadpool(
+        stage_input,
+        input_text=input_text,
+        file=file,
+        input_column=input_column,
+        max_lines=max_lines,
     )
-    rows = [r for r in rows if str(r.get(input_column) or "").strip() != ""]
 
-    if not rows:
-        raise AppError("No processable records found in the input.")
+    needed = staged.row_count
 
-    # Credit check (one credit per record for Phase 1 tools).
-    from app.services import billing as billing_service
+    try:
+        # Credit check (one credit per record for Phase 1 tools).
+        from app.services import billing as billing_service
 
-    plan = None
-    sub = billing_service.active_subscription(db, org.id)
-    if sub:
-        plan = db.get(Plan, sub.plan_id)
-    credit = billing_service.ensure_credits(db, org.id, plan)
-    needed = len(rows)
-    if credit.available < needed:
-        raise AppError(
-            f"This job needs {needed} credits but only {credit.available} are available. "
-            "Upgrade your plan or wait for the next billing period.",
-            code="insufficient_credits",
-            status_code=402,
+        plan = None
+        sub = billing_service.active_subscription(db, org.id)
+        if sub:
+            plan = db.get(Plan, sub.plan_id)
+        credit = billing_service.ensure_credits(db, org.id, plan)
+        if credit.available < needed:
+            raise AppError(
+                f"This job needs {needed} credits but only {credit.available} are available. "
+                "Upgrade your plan or wait for the next billing period.",
+                code="insufficient_credits",
+                status_code=402,
+            )
+
+        if project_id:
+            project = db.get(Project, project_id)
+            if not project or project.organization_id != org.id:
+                raise NotFound("Project not found.")
+
+        job = create_job(
+            db,
+            organization_id=org.id,
+            tool=tool_id,
+            input_path=staged.path,
+            row_count=needed,
+            config={**tool_config, "input_column": input_column},
+            name=f"{tool['name']} · {needed} records",
+            project_id=project_id,
+            created_by=membership.user_id,
         )
-
-    if project_id:
-        project = db.get(Project, project_id)
-        if not project or project.organization_id != org.id:
-            raise NotFound("Project not found.")
-
-    job = create_job(
-        db,
-        organization_id=org.id,
-        tool=tool_id,
-        rows=rows,
-        config={**tool_config, "input_column": input_column},
-        name=f"{tool['name']} · {len(rows)} records",
-        project_id=project_id,
-        created_by=membership.user_id,
-    )
-    audit(
-        db,
-        action="job.created",
-        organization_id=org.id,
-        actor_user_id=membership.user_id,
-        target_type="processing_job",
-        target_id=job.id,
-        metadata={"tool": tool_id, "records": len(rows)},
-    )
-    db.commit()
+        audit(
+            db,
+            action="job.created",
+            organization_id=org.id,
+            actor_user_id=membership.user_id,
+            target_type="processing_job",
+            target_id=job.id,
+            metadata={"tool": tool_id, "records": needed},
+        )
+        db.commit()
+    except BaseException:
+        # Never leak the staging file when the request is rejected (402/404).
+        discard_staged(staged.path)
+        raise
 
     background_tasks.add_task(_run_job_background, job.id)
-    return RunToolOut(job=JobOut.model_validate(job), message=f"Processing {len(rows)} records.")
+    return RunToolOut(job=JobOut.model_validate(job), message=f"Processing {needed} records.")
 
 
 @router.get("/jobs", response_model=JobListOut)
@@ -336,16 +365,45 @@ def job_results(
         # Completed with no output (e.g. zero rows): honest empty result,
         # never a 404 — the UI polls this endpoint until it succeeds.
         return {"total": 0, "items": [], "columns": []}
-    path = ensure_local(f"outputs/{job.id}.json")
-    if path is None:
+
+    try:
+        cfg = json.loads(job.config or "{}")
+    except (TypeError, ValueError):
+        cfg = {}
+
+    # Legacy (small) jobs keep their typed JSON output. Streamed jobs only
+    # write CSV: reading a 1M-row JSON array into RAM is another OOM, so
+    # paginate straight from the CSV instead.
+    if not cfg.get("_streamed"):
+        path = ensure_local(f"outputs/{job.id}.json")
+        if path is not None:
+            with open(path, encoding="utf-8") as fh:
+                rows = json.load(fh)
+            return {
+                "total": len(rows),
+                "items": rows[offset : offset + limit],
+                "columns": list(rows[0].keys()) if rows else [],
+            }
+
+    csv_path = ensure_local(f"outputs/{job.id}.csv")
+    if csv_path is None:
         raise NotFound("Output file missing.")
-    with open(path, encoding="utf-8") as fh:
-        rows = json.load(fh)
-    return {
-        "total": len(rows),
-        "items": rows[offset : offset + limit],
-        "columns": list(rows[0].keys()) if rows else [],
-    }
+
+    total = int(cfg.get("_result_rows") or job.processed_records or 0)
+    items: list[dict] = []
+    columns: list[str] = []
+    with open(csv_path, newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        columns = list(reader.fieldnames or [])
+        skipped = 0
+        for row in reader:
+            if skipped < offset:
+                skipped += 1
+                continue
+            items.append(dict(row))
+            if len(items) >= limit:
+                break
+    return {"total": total, "items": items, "columns": columns}
 
 
 @router.get("/jobs/{job_id}/download")
@@ -364,9 +422,26 @@ def download(
     base = os.path.join(settings.STORAGE_DIR, "outputs", job.id)
     if format == "json":
         path = ensure_local(f"outputs/{job.id}.json")
-        if path is None:
+        if path is not None:
+            return FileResponse(
+                path,
+                filename=f"{job.tool}-{job.id[:8]}.json",
+                media_type="application/json",
+            )
+        # Streamed job: build the JSON array from the CSV on the fly so a
+        # 1M-row output never has to exist as one Python object.
+        csv_path = ensure_local(f"outputs/{job.id}.csv")
+        if csv_path is None:
             raise NotFound("Output file missing.")
-        return FileResponse(path, filename=f"{job.tool}-{job.id[:8]}.json", media_type="application/json")
+        return StreamingResponse(
+            _csv_as_json_array(csv_path),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{job.tool}-{job.id[:8]}.json"'
+                )
+            },
+        )
 
     csv_path = ensure_local(f"outputs/{job.id}.csv")
     if csv_path is None:
@@ -379,15 +454,24 @@ def download(
             media_type="text/csv",
         )
 
-    # xlsx conversion via openpyxl
+    # xlsx conversion via openpyxl. Excel caps a sheet at 1,048,576 rows
+    # (1,048,575 plus the header); CSV/JSON have no such limit.
+    if (job.processed_records or 0) > 1_048_575:
+        raise AppError(
+            "Excel supports at most 1,048,575 data rows. Download CSV or JSON "
+            "for this job.",
+            code="xlsx_row_limit",
+            status_code=400,
+        )
     try:
         from openpyxl import Workbook
     except ImportError as exc:
         raise AppError("Excel export requires the openpyxl package.") from exc
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Results"
+    # write_only streams rows to disk; the normal Workbook keeps every cell
+    # object in memory and would OOM on large outputs.
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Results")
     with open(csv_path, newline="", encoding="utf-8-sig") as fh:
         for row in csv.reader(fh):
             ws.append(row)

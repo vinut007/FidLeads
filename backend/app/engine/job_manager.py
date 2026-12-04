@@ -7,6 +7,7 @@ without schema changes.
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import json
 import os
@@ -56,13 +57,27 @@ def create_job(
     *,
     organization_id: str,
     tool: str,
-    rows: list[dict[str, Any]],
+    rows: list[dict[str, Any]] | None = None,
     config: dict[str, Any],
     name: str | None = None,
     project_id: str | None = None,
     created_by: str | None = None,
+    input_path: str | None = None,
+    row_count: int | None = None,
 ) -> ProcessingJob:
-    """Create a job, split rows into batches and queue tasks."""
+    """Create a job, split rows into batches and queue tasks.
+
+    Two modes:
+
+    * ``input_path`` — a streamed staging file (JSONL). Only the path and
+      the row count are stored; tasks are not used and the engine streams
+      the file in bounded batches. This is what makes 1M-row uploads fit in
+      512 MB of RAM and keeps Postgres from holding ~200 MB of payloads.
+    * ``rows`` — legacy in-memory batches (small inputs, tests).
+    """
+    staged = input_path is not None
+    total_rows = int(row_count or 0) if staged else len(rows or [])
+
     # Sanitize batch_size: a bad client value (0, negative, non-numeric)
     # must never create a job with zero tasks — that would "complete"
     # instantly with no output file and break /results.
@@ -71,32 +86,41 @@ def create_job(
     except (TypeError, ValueError):
         batch_size = settings.BATCH_SIZE
     batch_size = max(1, batch_size)
+
+    job_config = dict(config)
+    if staged:
+        job_config["_input_path"] = input_path
+        job_config["_streamed"] = True
+
     job = ProcessingJob(
         organization_id=organization_id,
         project_id=project_id,
         tool=tool,
         name=name or f"{tool} job",
         status="queued",
-        config=json.dumps(config, default=str),
-        total_records=len(rows),
-        batch_count=(len(rows) + batch_size - 1) // batch_size if rows else 0,
+        config=json.dumps(job_config, default=str),
+        total_records=total_rows,
+        batch_count=(
+            (total_rows + batch_size - 1) // batch_size if total_rows else 0
+        ),
         created_by=created_by,
     )
     db.add(job)
     db.flush()
 
-    for seq, start in enumerate(range(0, len(rows), batch_size)):
-        chunk = rows[start : start + batch_size]
-        db.add(
-            ProcessingTask(
-                job_id=job.id,
-                sequence=seq,
-                status="pending",
-                idempotency_key=f"{job.id}:{seq}",
-                payload=json.dumps(chunk, default=str),
-                max_attempts=3,
+    if not staged:
+        for seq, start in enumerate(range(0, total_rows, batch_size)):
+            chunk = (rows or [])[start : start + batch_size]
+            db.add(
+                ProcessingTask(
+                    job_id=job.id,
+                    sequence=seq,
+                    status="pending",
+                    idempotency_key=f"{job.id}:{seq}",
+                    payload=json.dumps(chunk, default=str),
+                    max_attempts=3,
+                )
             )
-        )
     db.commit()
     db.refresh(job)
     return job
@@ -130,6 +154,14 @@ def run_job(db: Session, job_id: str) -> None:
     processor_name = config_get(job, "processor", None)
     processor = get_processor(processor_name) if processor_name else None
     job_config: dict[str, Any] = json.loads(job.config or "{}")
+
+    # Streamed (disk-staged) jobs: never create per-batch DB payloads or
+    # hold the merged output in RAM — both OOM-killed the 512 MB host.
+    staged_path = job_config.get("_input_path")
+    if staged_path:
+        _run_staged_job(db, job, processor, job_config, str(staged_path))
+        return
+
     pipeline = (
         None
         if processor is not None
@@ -342,6 +374,244 @@ def run_job(db: Session, job_id: str) -> None:
         job.error = f"{type(exc).__name__}: {exc}"
         job.finished_at = utcnow()
         db.commit()
+
+
+def _apply_rows(
+    processor: Any,
+    pipeline: Any,
+    batch_fn: Any,
+    rows: list[dict[str, Any]],
+    job_config: dict[str, Any],
+    include_report: bool,
+    input_column: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """Process one bounded batch; return (output rows, failed input rows)."""
+    if processor is None:
+        out: list[dict[str, Any]] = []
+        failed = 0
+        for row in rows:
+            try:
+                outcome = pipeline.run(row.get(input_column, row))
+            except Exception:  # noqa: BLE001 - isolate one record
+                failed += 1
+                continue
+            new_row = dict(row)
+            # Same contract as the legacy path: overwrite the input column
+            # in place, keep the quality-report columns.
+            new_row[input_column] = outcome.value
+            if include_report:
+                new_row["_quality_before"] = outcome.quality_before
+                new_row["_quality_after"] = outcome.quality_after
+                new_row["_recommendations"] = "; ".join(outcome.recommendations)
+            out.append(new_row)
+        return out, failed
+
+    if batch_fn is not None:
+        try:
+            produced = batch_fn(rows, job_config)
+            return (
+                list(produced) if isinstance(produced, list) else [produced]
+            ), 0
+        except Exception:  # noqa: BLE001 - fall back to per-row isolation
+            # One poisoned record must not fail a whole 1,000-row batch of
+            # a 1M-row job.
+            pass
+
+    out = []
+    failed = 0
+    for row in rows:
+        try:
+            produced = processor(row, job_config)
+        except Exception:  # noqa: BLE001 - isolate one record
+            failed += 1
+            continue
+        if isinstance(produced, list):
+            out.extend(produced)
+        else:
+            out.append(produced)
+    return out, failed
+
+
+def _run_staged_job(
+    db: Session,
+    job: ProcessingJob,
+    processor: Any,
+    job_config: dict[str, Any],
+    input_path: str,
+) -> None:
+    """Execute a job whose input is a disk staging file (JSON Lines).
+
+    Memory stays proportional to one batch: rows are read line by line and
+    results are appended to the CSV immediately. Nothing is written to
+    ``processing_tasks.payload``/``result`` — a 1M-row job used to put
+    hundreds of MB there and in ``merged_rows``.
+    """
+    pipeline = None
+    if processor is None:
+        pipeline = build_pipeline(
+            job_config.get("operations", []),
+            job_config.get("operation_configs", {}),
+        )
+    batch_fn = (
+        getattr(processor, "process_batch", None)
+        if processor is not None
+        else None
+    )
+    include_report = bool(job_config.get("include_report", True))
+    input_column = job_config.get("input_column") or "value"
+
+    try:
+        batch_size = int(job_config.get("batch_size") or settings.BATCH_SIZE)
+    except (TypeError, ValueError):
+        batch_size = settings.BATCH_SIZE
+    batch_size = min(max(1, batch_size), 10_000)
+
+    total = max(int(job.total_records or 0), 1)
+    out_dir = os.path.join(settings.STORAGE_DIR, "outputs")
+    os.makedirs(out_dir, exist_ok=True)
+    csv_path = os.path.join(out_dir, f"{job.id}.csv")
+
+    fh = None
+    writer = None
+    seen = 0
+    produced_count = 0
+    failed = 0
+    cancelled = False
+
+    def flush(batch_rows: list[dict[str, Any]]) -> None:
+        nonlocal fh, writer, produced_count, failed
+        results, batch_failed = _apply_rows(
+            processor,
+            pipeline,
+            batch_fn,
+            batch_rows,
+            job_config,
+            include_report,
+            input_column,
+        )
+        failed += batch_failed
+        if not results:
+            return
+        if writer is None:
+            fieldnames: list[str] = []
+            for result in results:
+                for key in result:
+                    if key not in fieldnames:
+                        fieldnames.append(key)
+            if not fieldnames:
+                return
+            fh = open(csv_path, "w", newline="", encoding="utf-8-sig")
+            writer = csv.DictWriter(
+                fh, fieldnames=fieldnames, extrasaction="ignore"
+            )
+            writer.writeheader()
+        writer.writerows(results)
+        produced_count += len(results)
+
+    try:
+        with gzip.open(input_path, "rt", encoding="utf-8") as src:
+            batch: list[dict[str, Any]] = []
+            for line in src:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    failed += 1
+                    continue
+                batch.append(row)
+                seen += 1
+                if len(batch) >= batch_size:
+                    flush(batch)
+                    batch = []
+                    db.refresh(job)
+                    if job.status == "canceled":
+                        cancelled = True
+                        break
+                    job.processed_records = produced_count
+                    job.failed_records = failed
+                    job.progress = min(
+                        99.9, round(seen / total * 100, 1)
+                    )
+                    db.commit()
+            if batch and not cancelled:
+                flush(batch)
+    except Exception as exc:  # noqa: BLE001 - job-level failure
+        db.rollback()
+        job = db.get(ProcessingJob, job.id)
+        job.status = "failed"
+        job.error = f"{type(exc).__name__}: {exc}"
+        job.finished_at = utcnow()
+        db.commit()
+        return
+    finally:
+        if fh is not None:
+            fh.close()
+        try:
+            os.unlink(input_path)
+        except OSError:
+            pass
+
+    job = db.get(ProcessingJob, job.id)
+    job.processed_records = produced_count
+    job.failed_records = failed
+    job.finished_at = utcnow()
+
+    if cancelled:
+        db.commit()
+        return
+
+    job.progress = 100.0
+    if produced_count and os.path.exists(csv_path):
+        output_file = _register_csv_output(db, job, csv_path)
+        job.output_file_id = output_file.id
+        job.status = "completed"
+        _consume_credits(db, job)
+    else:
+        job.status = "completed"
+
+    # Keep the result count for /results and drop the staging path now that
+    # the file is gone.
+    try:
+        cfg = json.loads(job.config or "{}")
+    except (TypeError, ValueError):
+        cfg = {}
+    cfg["_result_rows"] = produced_count
+    cfg.pop("_input_path", None)
+    job.config = json.dumps(cfg, default=str)
+    db.commit()
+
+
+def _register_csv_output(
+    db: Session, job: ProcessingJob, csv_path: str
+) -> FileObject:
+    """Register a streamed CSV output (and mirror it to B2 when enabled)."""
+    key = f"outputs/{job.id}.csv"
+    existing = db.execute(
+        select(FileObject).where(FileObject.storage_key == key)
+    ).scalar_one_or_none()
+    if existing:
+        return existing
+
+    store = get_store()
+    if store.remote:
+        store.upload(csv_path, key)
+
+    fo = FileObject(
+        organization_id=job.organization_id,
+        project_id=job.project_id,
+        filename=f"{job.tool}-{job.id[:8]}.csv",
+        storage_key=key,
+        content_type="text/csv",
+        size_bytes=os.path.getsize(csv_path),
+        kind="output",
+        scan_status="clean",
+        created_by=job.created_by,
+    )
+    db.add(fo)
+    db.commit()
+    db.refresh(fo)
+    return fo
 
 
 def config_get(job: ProcessingJob, key: str, default: Any) -> Any:

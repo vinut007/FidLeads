@@ -194,53 +194,90 @@ class B2Store:
 
     # ---- public API ---------------------------------------------------
     def upload(self, local_path: str, key: str) -> None:
-        """Mirror a local file to B2 (whole-file, single-request upload)."""
+        """Mirror a local file to B2 (single request; streamed when large).
+
+        A 1M-row CSV can be hundreds of MB. Reading it whole into memory
+        and posting one ``bytes`` body OOM-killed the 512 MB free instance,
+        so anything above a small cutoff is streamed from disk.
+        """
+        size = os.path.getsize(local_path)
+        sha1 = hashlib.sha1()
         with open(local_path, "rb") as fh:
-            body = fh.read()
-        sha1 = hashlib.sha1(body).hexdigest()
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                sha1.update(chunk)
+        digest = sha1.hexdigest()
         encoded_name = quote(key, safe="")
+
+        body: bytes | None = None
+        if size <= 8 * 1024 * 1024:
+            with open(local_path, "rb") as fh:
+                body = fh.read()
 
         def op() -> httpx.Response:
             upload_url, token = self._get_upload_target()
-            return self._client.post(
-                upload_url,
-                headers={
-                    "Authorization": token,
-                    "X-Bz-File-Name": encoded_name,
-                    "Content-Type": "b2/x-auto",
-                    "X-Bz-Content-Sha1": sha1,
-                },
-                content=body,
-            )
+            headers = {
+                "Authorization": token,
+                "X-Bz-File-Name": encoded_name,
+                "Content-Type": "b2/x-auto",
+                "X-Bz-Content-Sha1": digest,
+            }
+            if body is not None:
+                return self._client.post(upload_url, headers=headers, content=body)
+            headers["Content-Length"] = str(size)
+            with open(local_path, "rb") as fh:
+                return self._client.post(upload_url, headers=headers, content=fh)
 
         self._call("upload", op)
-        logger.info("object store: uploaded %s (%d bytes)", key, len(body))
+        logger.info("object store: uploaded %s (%d bytes)", key, size)
 
     def download_to(self, key: str, local_path: str) -> None:
-        """Fetch ``key`` from B2 into ``local_path`` (atomic via .part file)."""
-        def op() -> httpx.Response:
-            auth = self._authorize()
-            # Private-bucket download: downloadUrl + /file/<bucket>/<name>
-            # with the account authorization token. (The b2api
-            # download-by-name endpoint is not served on current hosts.)
-            url = (
-                f"{auth['downloadUrl']}/file/"
-                f"{self._bucket_name}/{quote(key, safe='/')}"
-            )
-            return self._client.get(
-                url,
-                headers={"Authorization": auth["authorizationToken"]},
-            )
+        """Fetch ``key`` from B2 into ``local_path`` (streamed, atomic).
 
-        resp = self._call("download", op)
+        Streaming keeps a 1M-row restore from holding the whole file in
+        memory as ``response.content``.
+        """
+        auth = self._authorize()
+        # Private-bucket download: downloadUrl + /file/<bucket>/<name>
+        # with the account authorization token. (The b2api
+        # download-by-name endpoint is not served on current hosts.)
+        url = (
+            f"{auth['downloadUrl']}/file/"
+            f"{self._bucket_name}/{quote(key, safe='/')}"
+        )
         directory = os.path.dirname(local_path)
         if directory:
             os.makedirs(directory, exist_ok=True)
         tmp_path = f"{local_path}.part"
-        with open(tmp_path, "wb") as fh:
-            fh.write(resp.content)
-        os.replace(tmp_path, local_path)
-        logger.info("object store: restored %s (%d bytes)", key, len(resp.content))
+
+        attempts = len(self._retry_delays) + 1
+        last: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                with self._client.stream(
+                    "GET",
+                    url,
+                    headers={"Authorization": auth["authorizationToken"]},
+                ) as resp:
+                    if resp.status_code >= 400:
+                        resp.read()
+                        raise StorageError(
+                            f"B2 download: HTTP {resp.status_code}"
+                        )
+                    with open(tmp_path, "wb") as fh:
+                        for chunk in resp.iter_bytes(1024 * 1024):
+                            fh.write(chunk)
+                os.replace(tmp_path, local_path)
+                logger.info("object store: restored %s", key)
+                return
+            except (httpx.HTTPError, StorageError) as exc:
+                last = exc
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                if attempt < attempts - 1:
+                    time.sleep(self._retry_delays[attempt])
+        raise StorageError(f"B2 download failed: {last}")
 
 
 _store: LocalStore | B2Store | None = None
