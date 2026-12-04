@@ -378,3 +378,44 @@ def test_website_contacts_rejects_empty_input(auth_client: TestClient):
 
 def test_processor_is_registered():
     assert get_processor("web_contacts") is process_web_contacts
+
+
+def test_batch_scrapes_concurrently_and_keeps_order(monkeypatch):
+    """A 10-URL batch must overlap its network waits, not run one by one.
+
+    Every scrape blocks on a barrier sized to the worker pool, so this can
+    only pass if the whole batch is genuinely in flight at the same time.
+    """
+    from app.engine.processors import web_contacts as wc
+
+    n = wc.WEB_BATCH_WORKERS
+    barrier = threading.Barrier(n, timeout=5)
+    seen: list[str] = []
+    lock = threading.Lock()
+
+    def fake_scrape(url, cfg, session):
+        with lock:
+            seen.append(url)
+        barrier.wait()
+        return {
+            "emails": [f"info@{urlparse(url).netloc}"],
+            "phones": [],
+            "socials": {},
+            "pages": [url],
+            "status": "OK",
+        }
+
+    monkeypatch.setattr(wc, "scrape_url", fake_scrape)
+
+    rows = [{"website": f"https://site{i}.example"} for i in range(n)]
+    t0 = time.perf_counter()
+    out = wc.process_batch(rows, {"max_pages": 1})
+    elapsed = time.perf_counter() - t0
+
+    assert sorted(seen) == sorted(r["website"] for r in rows)
+    assert [r["website"] for r in out] == [r["website"] for r in rows]
+    assert all(r["status"] == "OK" for r in out)
+    assert elapsed < 3
+    # The engine discovers the batch hook through this attribute.
+    assert callable(get_processor("web_contacts").process_batch)
+

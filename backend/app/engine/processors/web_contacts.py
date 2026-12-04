@@ -20,6 +20,7 @@ import atexit
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -602,20 +603,20 @@ def _fetch_page(
         r = grab_page(url, timeout, session)
         if r is not None:
             html = fix_encoding(r)
-            if len(re.sub(r"\s+", "", html)) >= 300:
+            if len(html.strip()) >= 300:
                 return html, r.url
 
     if budget.get("browser") and budget["js"] > 0:
         budget["js"] -= 1
         out = _browser_render(url, min(12.0, timeout))
-        if out and len(re.sub(r"\s+", "", out[0])) >= 300:
+        if out and len(out[0].strip()) >= 300:
             return out
 
     if force and r is None:
         r = grab_page(url, timeout, session)
         if r is not None:
             html = fix_encoding(r)
-            if len(re.sub(r"\s+", "", html)) >= 300:
+            if len(html.strip()) >= 300:
                 return html, r.url
     return None
 
@@ -641,10 +642,16 @@ def scrape_url(url: str, cfg: dict[str, Any], session: requests.Session) -> dict
     store = {"emails": [], "phones": [], "socials": {}}
     visited: set[str] = set()
     queue_: list[str] = [url]
-    html_pages: list[tuple[str, str]] = []
+    # (html, final_url, soup) — the soup is reused by collect() so each
+    # page is parsed once; BeautifulSoup on a 0.1-CPU instance is the
+    # second-largest cost after the network wait.
+    html_pages: list[tuple[str, str, BeautifulSoup]] = []
 
-    def collect(html: str, page_url: str) -> None:
-        soup = _make_soup(html)
+    def collect(
+        html: str, page_url: str, soup: BeautifulSoup | None = None
+    ) -> None:
+        if soup is None:
+            soup = _make_soup(html)
         host = urlparse(page_url).netloc
         for e in extract_emails(html, soup, host):
             if e not in store["emails"]:
@@ -675,15 +682,15 @@ def scrape_url(url: str, cfg: dict[str, Any], session: requests.Session) -> dict
                 continue
             html, final = fetched
             out["pages"].append(final)
-            html_pages.append((html, final))
 
             soup = _make_soup(html)
             for link in extract_contact_links(soup, final):
                 if link not in visited and len(queue_) + len(visited) < max_pages:
                     queue_.append(link)
+            html_pages.append((html, final, soup))
 
-        for html, page_url in html_pages:
-            collect(html, page_url)
+        for html, page_url, soup in html_pages:
+            collect(html, page_url, soup)
 
         # nothing found -> probe a few standard contact URLs
         if guess and not store["emails"] and not store["phones"] and html_pages:
@@ -798,3 +805,39 @@ def _format_output(scraped: dict[str, Any], config: dict[str, Any]) -> dict[str,
         out["socials"] = sep.join(f"{label}: {u}" for label, urls in socials.items() for u in urls)
 
     return out
+
+
+# --------------------------------------------------------------------------
+# batch entry point: overlap the network waits
+# --------------------------------------------------------------------------
+
+# Each site is an independent HTTP conversation that spends almost all of
+# its time waiting (DNS, connect, TLS, response). Six in flight keeps the
+# 0.1-CPU / 512 MB free instance inside its budget while cutting a
+# 10-URL batch from minutes to tens of seconds. Sessions are per row, so
+# there is no shared mutable state between workers.
+WEB_BATCH_WORKERS = 6
+
+
+def process_batch(
+    rows: list[dict[str, Any]], config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Scrape a whole batch concurrently (see WEB_BATCH_WORKERS)."""
+    if len(rows) <= 1:
+        return [process_web_contacts(row, config) for row in rows]
+
+    def scrape(row: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return process_web_contacts(row, config)
+        except Exception:  # noqa: BLE001 - isolate one record
+            fallback = dict(row)
+            fallback.update(_format_output({"status": "ERROR"}, config))
+            return fallback
+
+    workers = min(WEB_BATCH_WORKERS, len(rows))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(scrape, rows))
+
+
+# The engine looks for this attribute to batch a whole task payload.
+process_web_contacts.process_batch = process_batch  # type: ignore[attr-defined]
