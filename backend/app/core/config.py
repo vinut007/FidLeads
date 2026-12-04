@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     B2_APPLICATION_KEY: str = ""
     B2_BUCKET_NAME: str = ""
 
+    # --- LinkedIn guest API proxy (Cloudflare Worker) ---
+    # Render's shared free-tier egress IP is rate-limited by LinkedIn after
+    # one request; the Worker's egress is not. Both empty = call LinkedIn
+    # directly (local development/tests).
+    LINKEDIN_PROXY_URL: str = ""
+    LINKEDIN_PROXY_SECRET: str = ""
+
     # --- Billing ---
     RAZORPAY_KEY_ID: str | None = None
     RAZORPAY_KEY_SECRET: str | None = None

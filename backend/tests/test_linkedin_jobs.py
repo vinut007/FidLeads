@@ -119,6 +119,70 @@ def test_http_get_falls_back_to_a_regional_host_on_429(monkeypatch):
     assert all("www.linkedin.com" not in call for call in calls[2:])
 
 
+def test_view_page_uses_worker_proxy_as_a_last_resort(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(linkedin_jobs, "MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(
+        linkedin_jobs.settings, "LINKEDIN_PROXY_URL", "https://proxy.example"
+    )
+    monkeypatch.setattr(linkedin_jobs.settings, "LINKEDIN_PROXY_SECRET", "s3cret")
+    calls: list[tuple[str, dict]] = []
+    job_url = (
+        "https://www.linkedin.com/jobs/view/"
+        "senior-engineer-at-acme-3901234567"
+    )
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs.get("headers") or {}))
+        if url.startswith("https://proxy.example"):
+            return SimpleNamespace(
+                status_code=200, content=b'<div class="show-more-less-html__markup">ok</div>'
+            )
+        return SimpleNamespace(status_code=429, content=b"")
+
+    monkeypatch.setattr(linkedin_jobs.requests, "get", fake_get)
+
+    # Search and guest-detail requests are never forced through the proxy.
+    assert linkedin_jobs._proxy_url(linkedin_jobs.SEARCH_URL) is None
+    assert (
+        linkedin_jobs._proxy_url(linkedin_jobs.DETAIL_URL.format(job_id="3901234567"))
+        is None
+    )
+    assert linkedin_jobs._proxy_url("https://www.linkedin.com/feed/") is None
+    assert (
+        linkedin_jobs._proxy_url(job_url)
+        == "https://proxy.example/internal/linkedin/view/3901234567"
+    )
+
+    _, status = linkedin_jobs._http_get(job_url)
+    assert status == "OK"
+    # Direct LinkedIn hosts are tried first; the Worker proxy comes last.
+    assert calls[0][0].startswith("https://www.linkedin.com/jobs/view/")
+    assert calls[-1][0] == "https://proxy.example/internal/linkedin/view/3901234567"
+    assert calls[-1][1]["x-fidleads-proxy"] == "s3cret"
+
+
+def test_detail_falls_back_to_the_posting_page_when_guest_detail_is_throttled(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    def fake_get(url, params=None, timeout=20.0):
+        if "jobPosting" in url:
+            return None, "RATE LIMITED"
+        return SimpleNamespace(content=DETAIL_HTML.encode()), "OK"
+
+    monkeypatch.setattr(linkedin_jobs, "_http_get", fake_get)
+    parsed, status = linkedin_jobs.fetch_job_detail(
+        "3901234567",
+        "https://www.linkedin.com/jobs/view/senior-engineer-at-acme-3901234567",
+    )
+    assert status == "OK"
+    assert parsed["seniority_level"] == "Mid-Senior level"
+    assert parsed["salary"] == "120000-150000"
+
+
 def test_challenge_page_is_not_mistaken_for_empty_results():
     challenge = (
         b'<html><head><meta http-equiv="refresh" '
@@ -172,6 +236,27 @@ def test_search_jobs_filters_other_companies_and_paginates(monkeypatch):
     # after the short second page.
     assert pages == [(0, "Acme"), (10, "Acme")]
     assert "1 job" in note
+
+
+def test_successful_search_is_cached_and_returned_copies(monkeypatch):
+    calls: list[int] = []
+
+    def fake_page(keywords, location, start=0, **kwargs):
+        calls.append(start)
+        if start == 0:
+            return linkedin_jobs.parse_search_html(SEARCH_HTML)[:1] * 10, "OK"
+        return [], "OK"
+
+    monkeypatch.setattr(linkedin_jobs, "fetch_search_page", fake_page)
+    first, status, _ = linkedin_jobs.search_jobs(company="Acme", max_jobs=5)
+    assert status == "OK"
+    assert len(calls) == 2
+    first[0]["job_title"] = "mutated"
+
+    second, status, _ = linkedin_jobs.search_jobs(company="Acme", max_jobs=5)
+    assert status == "OK"
+    assert len(calls) == 2  # cache hit, no new requests
+    assert second[0]["job_title"] == "Senior Python Developer"
 
 
 def test_search_jobs_reports_rate_limit_without_inventing_rows(monkeypatch):

@@ -21,14 +21,20 @@ from __future__ import annotations
 
 import difflib
 import html as html_lib
+import logging
 import re
 import threading
 import time
+from collections import OrderedDict
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 SEARCH_URL = (
     "https://www.linkedin.com/jobs-guest/jobs/api/"
@@ -86,6 +92,16 @@ _last_request = 0.0
 _cooldown_until = 0.0
 _cooldown_level = 0
 _host_cooldowns: dict[str, float] = {}
+_preferred_host = ""
+
+# Public job postings change slowly enough that a short shared cache both
+# speeds repeat searches and cuts anonymous requests (LinkedIn's limit is
+# per IP, and the free instance has one). Only successful results are kept.
+_CACHE_TTL = 600.0
+_CACHE_MAX = 300
+_cache: "OrderedDict[tuple[Any, ...], tuple[float, list[dict[str, Any]], str, str]]" = (
+    OrderedDict()
+)
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +110,49 @@ _host_cooldowns: dict[str, float] = {}
 
 def reset_state() -> None:
     """Reset throttle state (tests and long-lived workers)."""
-    global _last_request, _cooldown_until, _cooldown_level
+    global _last_request, _cooldown_until, _cooldown_level, _preferred_host
     with _lock:
         _last_request = 0.0
         _cooldown_until = 0.0
         _cooldown_level = 0
+        _preferred_host = ""
         _host_cooldowns.clear()
+        _cache.clear()
+
+
+def _cache_get(
+    key: tuple[Any, ...],
+) -> tuple[list[dict[str, Any]], str, str] | None:
+    with _lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return None
+        expires, jobs, status, note = entry
+        if time.monotonic() >= expires:
+            _cache.pop(key, None)
+            return None
+        _cache.move_to_end(key)
+        return [dict(job) for job in jobs], status, note
+
+
+def _cache_set(
+    key: tuple[Any, ...],
+    jobs: list[dict[str, Any]],
+    status: str,
+    note: str,
+) -> None:
+    if status not in (STATUS_OK, STATUS_NO_JOBS):
+        return
+    with _lock:
+        _cache[key] = (
+            time.monotonic() + _CACHE_TTL,
+            [dict(job) for job in jobs],
+            status,
+            note,
+        )
+        _cache.move_to_end(key)
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
 
 
 def _register_429() -> None:
@@ -129,17 +182,45 @@ def _is_challenge(content: bytes) -> bool:
 
 
 def _url_variants(url: str) -> list[str]:
-    """The same public guest endpoint on regional edge hosts."""
-    if urlsplit(url).netloc.lower() != "www.linkedin.com":
+    """The same public guest endpoint on regional edge hosts.
+
+    The host that last answered successfully is tried first; LinkedIn's
+    429s are per edge host, so this avoids re-hitting a blocked host on
+    every call.
+    """
+    parts = urlsplit(url)
+    if parts.netloc.lower() != "www.linkedin.com":
         return [url]
-    variants = [url]
-    for host in FALLBACK_HOSTS:
-        candidate = url.replace(
-            "https://www.linkedin.com", f"https://{host}", 1
-        )
+    hosts: list[str] = []
+    if _preferred_host:
+        hosts.append(_preferred_host)
+    hosts.append("www.linkedin.com")
+    hosts.extend(host for host in FALLBACK_HOSTS if host != _preferred_host)
+    variants: list[str] = []
+    for host in hosts:
+        candidate = urlunsplit(parts._replace(netloc=host))
         if candidate not in variants:
             variants.append(candidate)
     return variants
+
+
+def _proxy_url(url: str) -> str | None:
+    """Translate a public job page to our Worker proxy when configured.
+
+    Render's shared free-tier egress IP is blocked by LinkedIn; the Worker's
+    egress can fetch public job pages. Only the public posting page is
+    proxied, as a last-resort fallback after direct hosts are tried. Search
+    and guest-detail requests are never forced through the proxy. With no
+    proxy configured (local development and tests) requests go direct.
+    """
+    base = (settings.LINKEDIN_PROXY_URL or "").rstrip("/")
+    secret = settings.LINKEDIN_PROXY_SECRET or ""
+    if not base or not secret:
+        return None
+    view = re.search(r"/jobs/view/(?:.*-)?(\d{5,})$", urlsplit(url).path)
+    if view:
+        return f"{base}/internal/linkedin/view/{view.group(1)}"
+    return None
 
 
 def _http_get(
@@ -149,33 +230,54 @@ def _http_get(
 
     Each LinkedIn edge host is tried once. A host that answered 429/999 is
     parked for a couple of minutes and the next host is used; only when
-    every host refuses does the whole run pause.
+    every host refuses does the whole run pause. An optional Worker proxy
+    for the public posting page is tried last.
     """
-    global _last_request, _cooldown_level
+    global _last_request, _cooldown_level, _preferred_host
     with _lock:
         if time.monotonic() < _cooldown_until:
             return None, STATUS_RATE_LIMITED
+
+        variants = _url_variants(url)
+        proxy = _proxy_url(url)
+        if proxy and proxy not in variants:
+            variants = variants + [proxy]
+
+        def host_key(candidate: str) -> str:
+            if proxy is not None and candidate == proxy:
+                return "proxy:" + urlsplit(candidate).path
+            return urlsplit(candidate).netloc.lower()
+
+        # Skip hosts still parked after a 429/block; if everything is
+        # cooling down, retry whoever recovers first rather than inventing
+        # a rate-limit result.
+        now = time.monotonic()
+        ready = [v for v in variants if now >= _host_cooldowns.get(host_key(v), 0.0)]
+        if not ready:
+            ready = [min(variants, key=lambda v: _host_cooldowns.get(host_key(v), 0.0))]
 
         saw_rate_limit = False
         saw_blocked = False
         attempted = False
         last_error = ""
 
-        for candidate in _url_variants(url):
-            host = urlsplit(candidate).netloc.lower()
+        for candidate in ready:
+            host = host_key(candidate)
+            through_proxy = proxy is not None and candidate == proxy
             now = time.monotonic()
-            if now < _host_cooldowns.get(host, 0.0):
-                continue
             wait = _last_request + MIN_INTERVAL - now
             if wait > 0:
                 time.sleep(wait)
             _last_request = time.monotonic()
             attempted = True
+            headers = _HEADERS
+            if through_proxy:
+                headers = {**_HEADERS, "x-fidleads-proxy": settings.LINKEDIN_PROXY_SECRET}
             try:
                 resp = requests.get(
                     candidate,
                     params=params,
-                    headers=_HEADERS,
+                    headers=headers,
                     timeout=timeout,
                 )
             except requests.RequestException as exc:
@@ -203,10 +305,18 @@ def _http_get(
 
             _cooldown_level = 0
             _host_cooldowns[host] = 0.0
+            if not through_proxy and host != "www.linkedin.com":
+                _preferred_host = host
+            elif not through_proxy:
+                _preferred_host = ""
             return resp, STATUS_OK
 
         if saw_rate_limit:
-            _register_429()
+            # Pause every later request only when a *search* request finds no
+            # host; a throttled detail/view call parks its host but must not
+            # block searches or the job-page fallback.
+            if url == SEARCH_URL:
+                _register_429()
             return None, STATUS_RATE_LIMITED
         if saw_blocked:
             return None, STATUS_BLOCKED
@@ -214,7 +324,6 @@ def _http_get(
             return None, last_error
         if attempted:
             return None, STATUS_ERROR
-        # Every host is still cooling down after a recent 429/block.
         return None, STATUS_RATE_LIMITED
 
 
@@ -619,21 +728,27 @@ def fetch_job_detail(job_id: str, job_url: str = "") -> tuple[dict[str, str], st
         return {}, DETAIL_UNAVAILABLE
     url = DETAIL_URL.format(job_id=job_id) if job_id else job_url
     response, status = _http_get(url, timeout=15.0)
-    if response is None or status != STATUS_OK:
-        if status == STATUS_RATE_LIMITED:
-            return {}, STATUS_RATE_LIMITED
-        if status == STATUS_BLOCKED:
-            return {}, "BLOCKED"
-        return {}, DETAIL_UNAVAILABLE
+    parsed: dict[str, str] = {}
+    if response is not None and status == STATUS_OK:
+        parsed = parse_detail_html(response.content)
 
-    parsed = parse_detail_html(response.content)
-    if not parsed and job_url and job_id:
-        # Detail endpoint occasionally serves an empty shell but the public
-        # posting page still has the description.
-        fallback, fallback_status = _http_get(job_url, timeout=15.0)
+    failures = [status]
+    if not parsed and job_url:
+        # The guest detail endpoint is throttled far more aggressively than
+        # the public posting page (especially from datacenter IPs), so use the
+        # page as a fallback whenever the detail call did not return content.
+        fallback, fallback_status = _http_get(job_url, timeout=20.0)
+        failures.append(fallback_status)
         if fallback is not None and fallback_status == STATUS_OK:
             parsed = parse_detail_html(fallback.content)
-    return parsed, (DETAIL_OK if parsed else DETAIL_UNAVAILABLE)
+
+    if parsed:
+        return parsed, DETAIL_OK
+    if STATUS_RATE_LIMITED in failures:
+        return {}, STATUS_RATE_LIMITED
+    if STATUS_BLOCKED in failures:
+        return {}, "BLOCKED"
+    return {}, DETAIL_UNAVAILABLE
 
 
 def search_jobs(
@@ -673,6 +788,21 @@ def search_jobs(
         company_threshold = max(0.0, min(100.0, float(company_threshold)))
     except (TypeError, ValueError):
         company_threshold = 80.0
+
+    cache_key = (
+        company.lower(),
+        title.lower(),
+        location.lower(),
+        max_jobs,
+        bool(match_company),
+        company_threshold,
+        posted_within,
+        bool(remote_only),
+        bool(fetch_details),
+    )
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
 
     collected: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -765,19 +895,18 @@ def search_jobs(
                 )
             else:
                 note = f"{len(collected)} job(s) found."
+        _cache_set(cache_key, collected, status, note)
         return collected, status, note
 
     if status in (STATUS_RATE_LIMITED, STATUS_BLOCKED) or status.startswith(STATUS_ERROR):
         return [], status, note or "LinkedIn returned no usable response."
     if filter_by_company and filtered_out:
-        return (
-            [],
-            STATUS_NO_JOBS,
+        note = (
             f"LinkedIn returned postings but none matched company "
-            f"'{company}' at the {company_threshold:.0f}% threshold.",
+            f"'{company}' at the {company_threshold:.0f}% threshold."
         )
-    return (
-        [],
-        STATUS_NO_JOBS,
-        "LinkedIn returned no postings for this search.",
-    )
+        _cache_set(cache_key, [], STATUS_NO_JOBS, note)
+        return [], STATUS_NO_JOBS, note
+    note = "LinkedIn returned no postings for this search."
+    _cache_set(cache_key, [], STATUS_NO_JOBS, note)
+    return [], STATUS_NO_JOBS, note

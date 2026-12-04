@@ -26,3 +26,6 @@ command = "node build.mjs"
 # Backend origin — NO trailing slash. Edit after Render gives you the URL
 # (DEPLOY.md step 4), e.g. "https://fidleads-abc123.onrender.com".
 BACKEND_URL = "https://fidleads.onrender.com"
+# LINKEDIN_PROXY_SECRET is a Worker secret, not a var:
+#   npx wrangler secret put LINKEDIN_PROXY_SECRET
+# The backend sends the same value in the x-fidleads-proxy header.
