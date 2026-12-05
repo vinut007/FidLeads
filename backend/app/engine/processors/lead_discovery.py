@@ -292,11 +292,17 @@ def process_prospect_finder(
                     note="The search engine returned no results for this query.",
                 )
             else:
+                hosts: list[str] = []
+                for hit in hits:
+                    host = ld.host_of(hit.get("url", ""))
+                    if host and host not in hosts:
+                        hosts.append(host)
+                where = f" ({', '.join(hosts[:3])})" if hosts else ""
                 out.update(
                     status=ld.STATUS_NO_RESULT,
                     note=(
                         f"The search returned {len(hits)} web results but none "
-                        "were public profile pages."
+                        f"were public profile pages{where}."
                     ),
                 )
             return [out]
