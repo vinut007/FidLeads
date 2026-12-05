@@ -414,6 +414,40 @@ def test_search_200_without_a_serp_is_not_reported_as_no_result(web):
         ld.checkin_session(session)
 
 
+def test_no_result_note_says_which_miss_it_was(web, profiles):
+    """'No results' and 'results, but no profiles' are different facts."""
+    pages = web[1]
+
+    # Empty SERP -> the engine found nothing at all.
+    pages["/search"] = (200, "text/html", serp())
+    out = proc.process_batch_prospect(
+        [{"query": "nobody special"}],
+        {"delay_ms": 0, "timeout": 5, "workers": 1},
+    )[0]
+    assert out["status"] == ld.STATUS_NO_RESULT
+    assert "no results" in out["note"].lower()
+
+    # Results exist, but none is a public profile page -> say exactly that.
+    pages["/search"] = (
+        200,
+        "text/html",
+        serp(
+            (
+                "https://en.wikipedia.org/wiki/Nobody",
+                "Nobody - Wikipedia",
+                "Nobody is a placeholder.",
+            )
+        ),
+    )
+    out = proc.process_batch_prospect(
+        [{"query": "nobody special"}],
+        {"delay_ms": 0, "timeout": 5, "workers": 1},
+    )[0]
+    assert out["status"] == ld.STATUS_NO_RESULT
+    assert "1 web results" in out["note"]
+    assert "public profile" in out["note"]
+
+
 def test_prospect_finder_marks_gated_profile_partial_not_faked(web, profiles, monkeypatch):
     pages = web[1]
     pages["/search"] = (

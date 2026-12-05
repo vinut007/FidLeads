@@ -286,10 +286,18 @@ def process_prospect_finder(
                     status=ld.STATUS_RATE_LIMITED,
                     note="The search engine throttled this query — nothing was guessed.",
                 )
+            elif not hits:
+                out.update(
+                    status=ld.STATUS_NO_RESULT,
+                    note="The search engine returned no results for this query.",
+                )
             else:
                 out.update(
                     status=ld.STATUS_NO_RESULT,
-                    note="No public profile matched this search.",
+                    note=(
+                        f"The search returned {len(hits)} web results but none "
+                        "were public profile pages."
+                    ),
                 )
             return [out]
 
