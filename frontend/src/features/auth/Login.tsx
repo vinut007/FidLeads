@@ -70,7 +70,7 @@ export default function Login() {
           </h2>
           <ul className="space-y-3 text-sm text-slate-300">
             <li className="flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-brand-400" /> 15 modules, one platform
+              <BarChart3 className="h-4 w-4 text-brand-400" /> 16 modules, one platform
             </li>
             <li className="flex items-center gap-2">
               <Zap className="h-4 w-4 text-brand-400" /> One-shot cleaning pipelines

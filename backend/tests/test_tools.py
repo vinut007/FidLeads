@@ -6,9 +6,11 @@ from fastapi.testclient import TestClient
 
 def test_tool_catalog_lists_modules_and_tools(auth_client: TestClient):
     modules = auth_client.get("/api/v1/modules").json()
-    assert len(modules) == 15
+    assert len(modules) == 16
     text_module = next(m for m in modules if m["id"] == "text-intelligence")
     assert text_module["available_tool_count"] == 2
+    discovery = next(m for m in modules if m["id"] == "lead-discovery")
+    assert discovery["available_tool_count"] == 4
 
     tools = auth_client.get("/api/v1/tools").json()
     assert any(t["id"] == "text-clean" and t["available"] for t in tools)

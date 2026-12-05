@@ -16,6 +16,8 @@ MODULES: list[dict[str, Any]] = [
      "description": "Find, count, map and analyze businesses by location and industry."},
     {"id": "lead-generation", "name": "Lead Generation", "phase": 2, "icon": "magnet",
      "description": "Discover companies and websites, extract public contact data."},
+    {"id": "lead-discovery", "name": "Lead Discovery", "phase": 4, "icon": "crosshair",
+     "description": "Find people and companies from the public web: prospects, decision makers, company lists and audience scoring."},
     {"id": "email-intelligence", "name": "Email Intelligence", "phase": 3, "icon": "mail",
      "description": "Validate syntax, domains, MX records and clean email lists."},
     {"id": "phone-intelligence", "name": "Phone Intelligence", "phase": 3, "icon": "phone",
@@ -613,6 +615,297 @@ TOOLS: list[dict[str, Any]] = [
                 "default": 1,
                 "min": 1,
             },
+        },
+    },
+    # ------------------------------------------------------------------
+    # Lead Discovery (Phase 4)
+    # ------------------------------------------------------------------
+    {
+        "id": "prospect-finder",
+        "module": "lead-discovery",
+        "name": "Prospect Finder",
+        "phase": 4,
+        "available": True,
+        "processor": "prospect_finder",
+        "bill_per_input": True,
+        "credits_per_record": 1,
+        "description": (
+            "Find people, not job ads. Give it a name, a job title, a "
+            "company and/or a location (or one free-text line like "
+            "'data engineer at Acme Corp, Bengaluru' — CSV lines also "
+            "accept 'Name | Company | Title | Location') and it searches "
+            "the public web for matching profile pages, then reads each "
+            "public LinkedIn profile anonymously for name, headline, "
+            "current employer and location. No login, cookie or API key "
+            "is ever used: when LinkedIn refuses an anonymous request the "
+            "row is reported as PARTIAL / BLOCKED / RATE LIMITED with the "
+            "public search-result data that is available — never as an "
+            "invented person. Billing is per submitted search (one input "
+            "row), not per prospect returned. LinkedIn throttles "
+            "anonymous traffic hard, so keep lists to tens/hundreds of "
+            "searches per run and re-run throttled rows later. Public "
+            "profile data is not a licensed feed — respect LinkedIn's "
+            "terms and local privacy law when reusing it."
+        ),
+        "input": {
+            "types": ["text", "csv", "tsv", "xlsx"],
+            "max_lines": 1000000,
+            "placeholder": (
+                "Nitin Sharma | Google | Data Engineer | Bengaluru\n"
+                "Ritu Verma | Infosys | HR Manager | Pune\n"
+                "sales head at Acme Corp, Bengaluru"
+            ),
+        },
+        "config_schema": {
+            "input_column": {
+                "type": "text",
+                "label": "Free-text query column (CSV) — 'Name | Company | Title | Location'",
+                "default": "query",
+            },
+            "name_column": {"type": "text", "label": "Person name column", "default": "name"},
+            "company_column": {"type": "text", "label": "Company column", "default": "company"},
+            "title_column": {"type": "text", "label": "Job title column", "default": "title"},
+            "location_column": {"type": "text", "label": "Location column", "default": "location"},
+            "max_prospects": {
+                "type": "number",
+                "label": "Max prospects per search (1-50)",
+                "default": 10,
+                "min": 1,
+                "max": 50,
+            },
+            "fetch_profiles": {
+                "type": "boolean",
+                "label": "Fetch each public profile page (name, headline, employer, location)",
+                "default": True,
+            },
+            "timeout": {"type": "number", "label": "Request timeout (s)", "default": 15},
+            "delay_ms": {
+                "type": "number",
+                "label": "Polite delay between searches (ms)",
+                "default": 600,
+            },
+            "workers": {
+                "type": "number",
+                "label": "Parallel searches per batch (1-20)",
+                "default": 6,
+                "min": 1,
+                "max": 20,
+            },
+            "batch_size": {"type": "number", "label": "Rows per batch", "default": 25, "min": 1},
+        },
+    },
+    {
+        "id": "decision-maker-extractor",
+        "module": "lead-discovery",
+        "name": "Decision-Maker Extractor",
+        "phase": 4,
+        "available": True,
+        "processor": "decision_maker",
+        "bill_per_input": True,
+        "credits_per_record": 1,
+        "description": (
+            "One company in, one row per decision-making role out. For "
+            "each company it searches the public web for the requested "
+            "roles (CEO, Founder, HR Manager, IT Manager, Sales Manager "
+            "by default — edit the list) on public profile pages, and "
+            "also reads the company's own about/team page for people it "
+            "publishes itself. Every row says where the person came from "
+            "(LinkedIn public page / company website) and a role with no "
+            "public match comes back as NOT FOUND instead of a guess; a "
+            "throttled search comes back as RATE LIMITED. Nothing is "
+            "logged into anywhere. Billing is per submitted company, not "
+            "per role row returned."
+        ),
+        "input": {
+            "types": ["text", "csv", "tsv", "xlsx"],
+            "max_lines": 1000000,
+            "placeholder": "Google\nMicrosoft\nInfosys",
+        },
+        "config_schema": {
+            "input_column": {"type": "text", "label": "Company column (CSV)", "default": "company"},
+            "domain_column": {
+                "type": "text",
+                "label": "Company website column (optional, skips the domain lookup)",
+                "default": "domain",
+            },
+            "roles": {
+                "type": "text",
+                "label": "Roles to find (comma separated)",
+                "default": "CEO, Founder, HR Manager, IT Manager, Sales Manager",
+            },
+            "max_roles": {
+                "type": "number",
+                "label": "Max roles per company (1-10)",
+                "default": 5,
+                "min": 1,
+                "max": 10,
+            },
+            "max_per_role": {
+                "type": "number",
+                "label": "Max people per role (1-5)",
+                "default": 1,
+                "min": 1,
+                "max": 5,
+            },
+            "fetch_profiles": {
+                "type": "boolean",
+                "label": "Fetch each public profile page for the full headline",
+                "default": True,
+            },
+            "use_company_pages": {
+                "type": "boolean",
+                "label": "Also read the company's own about/team page",
+                "default": True,
+            },
+            "timeout": {"type": "number", "label": "Request timeout (s)", "default": 15},
+            "delay_ms": {
+                "type": "number",
+                "label": "Polite delay between searches (ms)",
+                "default": 500,
+            },
+            "workers": {
+                "type": "number",
+                "label": "Parallel companies per batch (1-12)",
+                "default": 4,
+                "min": 1,
+                "max": 12,
+            },
+            "batch_size": {"type": "number", "label": "Companies per batch", "default": 10, "min": 1},
+        },
+    },
+    {
+        "id": "company-prospect-list",
+        "module": "lead-discovery",
+        "name": "Company Prospect List",
+        "phase": 4,
+        "available": True,
+        "processor": "company_prospect",
+        "bill_per_input": True,
+        "credits_per_record": 1,
+        "description": (
+            "Turn an audience into a list of company websites. Describe "
+            "the target — industry, location and optionally the role "
+            "you're hiring for (or just one free-text line like 'HR "
+            "software companies in India') — and it searches the public "
+            "web for companies serving that audience, drops directories, "
+            "job boards and social networks so every row is a real "
+            "company site, and fetches each homepage to label it with "
+            "the name the company publishes itself. Billing is per "
+            "submitted audience row, not per company returned. An "
+            "unreachable homepage is marked PARTIAL, and a throttled "
+            "search is reported as RATE LIMITED rather than guessed."
+        ),
+        "input": {
+            "types": ["text", "csv", "tsv", "xlsx"],
+            "max_lines": 1000000,
+            "placeholder": (
+                "HR software companies in India\n"
+                "Coffee roasters in London hiring barista\n"
+                "dentists in Berlin"
+            ),
+        },
+        "config_schema": {
+            "input_column": {
+                "type": "text",
+                "label": "Free-text audience column (CSV)",
+                "default": "query",
+            },
+            "industry_column": {"type": "text", "label": "Industry column", "default": "industry"},
+            "location_column": {"type": "text", "label": "Location column", "default": "location"},
+            "title_column": {
+                "type": "text",
+                "label": "Hiring / job-title column (optional)",
+                "default": "title",
+            },
+            "max_companies": {
+                "type": "number",
+                "label": "Max companies per audience (1-50)",
+                "default": 10,
+                "min": 1,
+                "max": 50,
+            },
+            "verify_website": {
+                "type": "boolean",
+                "label": "Fetch each homepage to confirm the site and read its name",
+                "default": True,
+            },
+            "timeout": {"type": "number", "label": "Request timeout (s)", "default": 12},
+            "delay_ms": {
+                "type": "number",
+                "label": "Polite delay between searches (ms)",
+                "default": 600,
+            },
+            "workers": {
+                "type": "number",
+                "label": "Parallel audiences per batch (1-20)",
+                "default": 6,
+                "min": 1,
+                "max": 20,
+            },
+            "batch_size": {"type": "number", "label": "Rows per batch", "default": 25, "min": 1},
+        },
+    },
+    {
+        "id": "audience-scorer",
+        "module": "lead-discovery",
+        "name": "Audience Scorer",
+        "phase": 4,
+        "available": True,
+        "processor": "audience_scorer",
+        "bill_per_input": True,
+        "credits_per_record": 1,
+        "description": (
+            "Decide which rows are actually your target audience — "
+            "entirely offline, no network and no API. Describe the "
+            "audience once (target job titles, industries, locations "
+            "and free keywords) and every row gets a 0-100 "
+            "audience_score, an A/B/C/D segment, the exact terms that "
+            "matched and a per-signal score breakdown so you can see "
+            "why. Only signals you configured (and that exist in the "
+            "row) count, so a file without an industry column is never "
+            "penalised for missing one. Deterministic: the same input "
+            "always produces the same score."
+        ),
+        "input": {
+            "types": ["text", "csv", "tsv", "xlsx", "json"],
+            "max_lines": 1000000,
+            "placeholder": (
+                "Senior Data Engineer at Acme | Bengaluru | IT services\n"
+                "HR Manager at Globex | Pune | Recruitment"
+            ),
+        },
+        "config_schema": {
+            "target_titles": {
+                "type": "text",
+                "label": "Target job titles (comma separated)",
+                "default": "",
+            },
+            "target_industries": {
+                "type": "text",
+                "label": "Target industries (comma separated)",
+                "default": "",
+            },
+            "target_locations": {
+                "type": "text",
+                "label": "Target locations (comma separated)",
+                "default": "",
+            },
+            "target_keywords": {
+                "type": "text",
+                "label": "Target keywords, matched against every column",
+                "default": "",
+            },
+            "title_column": {"type": "text", "label": "Title column", "default": "title"},
+            "industry_column": {"type": "text", "label": "Industry column", "default": "industry"},
+            "location_column": {"type": "text", "label": "Location column", "default": "location"},
+            "min_score": {
+                "type": "number",
+                "label": "Qualify rows scoring at least this (0-100)",
+                "default": 60,
+                "min": 0,
+                "max": 100,
+            },
+            "batch_size": {"type": "number", "label": "Rows per batch", "default": 1000, "min": 1},
         },
     },
 ]

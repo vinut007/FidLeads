@@ -1,4 +1,4 @@
-/** Application sidebar: 16 destinations, collapsible, responsive drawer. */
+/** Application sidebar: workspace + every module, collapsible, responsive drawer. */
 import { NavLink } from "react-router-dom";
 import clsx from "clsx";
 import {
@@ -7,6 +7,7 @@ import {
   Building2,
   Code2,
   Cpu,
+  Crosshair,
   LayoutDashboard,
   Mail,
   Magnet,
@@ -46,6 +47,7 @@ export const groups: { title: string; items: NavItem[] }[] = [
     items: [
       { id: "business-intelligence", label: "Business Intelligence", path: "/app/modules/business-intelligence", icon: Radar, moduleId: "business-intelligence" },
       { id: "lead-generation", label: "Lead Generation", path: "/app/modules/lead-generation", icon: Magnet, moduleId: "lead-generation" },
+      { id: "lead-discovery", label: "Lead Discovery", path: "/app/modules/lead-discovery", icon: Crosshair, moduleId: "lead-discovery" },
       { id: "email-intelligence", label: "Email Intelligence", path: "/app/modules/email-intelligence", icon: Mail, moduleId: "email-intelligence" },
       { id: "phone-intelligence", label: "Phone Intelligence", path: "/app/modules/phone-intelligence", icon: Phone, moduleId: "phone-intelligence" },
       { id: "text-intelligence", label: "Text Intelligence", path: "/app/modules/text-intelligence", icon: Type, moduleId: "text-intelligence" },

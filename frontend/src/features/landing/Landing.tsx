@@ -18,6 +18,7 @@ import { moduleIcons } from "../../lib/icons";
 const MODULES = [
   { id: "business-intelligence", name: "Business Intelligence", desc: "Find, count, map and analyze businesses by location and industry." },
   { id: "lead-generation", name: "Lead Generation", desc: "Discover companies and websites, extract public contact data at scale." },
+  { id: "lead-discovery", name: "Lead Discovery", desc: "Find prospects, decision makers and company lists from the public web." },
   { id: "email-intelligence", name: "Email Intelligence", desc: "Syntax, domain, MX and risk scoring with bulk list cleaning." },
   { id: "phone-intelligence", name: "Phone Intelligence", desc: "Validate, standardize and classify phone numbers globally." },
   { id: "text-intelligence", name: "Text Intelligence", desc: "Mojibake repair, Unicode cleaning, accents, emoji and quality scoring." },
@@ -99,7 +100,7 @@ export default function Landing() {
         <div className="relative mx-auto max-w-7xl px-4 pb-16 pt-16 text-center sm:px-6 sm:pt-24">
           <span className="inline-flex items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3.5 py-1.5 text-xs font-semibold text-brand-700 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-300">
             <Sparkles className="h-3.5 w-3.5" />
-            Phase 1 live · 15 modules shipping incrementally
+            Phase 1 live · 16 modules shipping incrementally
           </span>
           <h1 className="mx-auto mt-6 max-w-4xl text-4xl font-extrabold tracking-tight text-slate-900 sm:text-6xl dark:text-white">
             Business intelligence & data automation,
@@ -213,7 +214,7 @@ export default function Landing() {
       <section id="modules" className="mx-auto max-w-7xl px-4 pb-20 sm:px-6">
         <div className="mx-auto max-w-2xl text-center">
           <h2 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl dark:text-white">
-            15 modules. One subscription.
+            16 modules. One subscription.
           </h2>
           <p className="mt-4 text-slate-600 dark:text-slate-400">
             From business discovery to workflow automation — everything shares the same

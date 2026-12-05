@@ -5,6 +5,7 @@ import {
   Building2,
   Code2,
   Cpu,
+  Crosshair,
   LayoutDashboard,
   Mail,
   Magnet,
@@ -22,6 +23,7 @@ import type { LucideIcon } from "lucide-react";
 export const moduleIcons: Record<string, LucideIcon> = {
   "business-intelligence": Radar,
   "lead-generation": Magnet,
+  "lead-discovery": Crosshair,
   "email-intelligence": Mail,
   "phone-intelligence": Phone,
   "text-intelligence": Type,

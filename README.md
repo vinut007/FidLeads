@@ -2,7 +2,7 @@
 
 **Business Intelligence · Lead Generation · Data Intelligence · Automation**
 
-A production-oriented subscription SaaS platform with 15 modules, shipped incrementally.
+A production-oriented subscription SaaS platform with 16 modules, shipped incrementally.
 **Phase 1 (first deliverable)** is complete and runs locally.
 
 ---
@@ -15,7 +15,7 @@ A production-oriented subscription SaaS platform with 15 modules, shipped increm
 | Premium landing page (English only) | ✅ |
 | Auth: register / login / refresh-rotation / logout / me | ✅ |
 | Main dashboard — every number from real DB queries | ✅ |
-| Sidebar navigation for all 15 modules (+ billing) | ✅ |
+| Sidebar navigation for all 16 modules (+ billing) | ✅ |
 | Reusable tool-page template (input → config → run → progress → results → download) | ✅ |
 | One-shot text cleaning pipeline (real processing, real job engine) | ✅ |
 | Subscription / credits / usage architecture | ✅ |
@@ -42,12 +42,12 @@ fidleads/
 │   │   │   ├── job_manager.py    batching, leases, retries (3 passes), credits, cancellation
 │   │   │   └── operations/       text.py (mojibake, accents, invisible, emoji, …)
 │   │   ├── models/       21 ORM models (tenant-scoped)
-│   │   └── services/     tools_catalog (15 modules), billing, dashboard
+│   │   └── services/     tools_catalog (16 modules), billing, dashboard
 │   └── tests/            31 tests (auth, billing, tools, projects, text ops)
 └── frontend/         React + TS + Vite + Tailwind
     └── src/
         ├── lib/          api client (auto token refresh), auth, theme, types
-        ├── components/   Sidebar (16 nav items), Topbar, UI primitives
+        ├── components/   Sidebar (18 nav items), Topbar, UI primitives
         ├── layouts/      AppLayout (protected)
         └── features/     landing, auth, dashboard, modules, tools (template), billing
 ```
