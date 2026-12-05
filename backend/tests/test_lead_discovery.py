@@ -319,6 +319,31 @@ def test_split_terms_accepts_commas_pipes_and_newlines():
 # --------------------------------------------------------------------------
 
 
+def test_prospect_queries_scope_free_text_to_public_profiles():
+    """A pasted line must search profile pages, not the open web.
+
+    Bing ranks Wikipedia/YouTube for a bare "Name Company linkedin" query
+    and returns no profile at all — the raw-line path has to scope to
+    ``site:linkedin.com/in`` exactly like the structured path does.
+    """
+    raw = proc.build_prospect_queries("", "", "", "", "Sundar Pichai Google")
+    assert raw == ["Sundar Pichai Google site:linkedin.com/in"]
+
+    # An explicit site: scope the user already wrote is kept as-is.
+    custom = proc.build_prospect_queries("", "", "", "", "foo site:github.com")
+    assert custom == ["foo site:github.com"]
+
+    # Structured columns stay scoped and keep their order.
+    structured = proc.build_prospect_queries(
+        "Nitin Sharma", "Google", "Data Engineer", "Bengaluru", ""
+    )
+    assert structured == [
+        '"Nitin Sharma" "Google" site:linkedin.com/in',
+        '"Data Engineer" "Google" site:linkedin.com/in',
+    ]
+    assert len(structured) <= 2  # at most two searches per record
+
+
 def test_prospect_finder_returns_public_profile_fields(web, profiles):
     rows = [{"query": "Nitin Sharma Google"}]
     out = proc.process_batch_prospect(

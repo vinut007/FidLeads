@@ -195,8 +195,11 @@ def build_prospect_queries(
         queries.append(f'"{title}" site:linkedin.com/in')
     if not queries and raw:
         base = raw.strip()
-        if "site:" not in base and "linkedin" not in base.lower():
-            base = f"{base} linkedin"
+        # Scope free-text lines to public profile pages too: appending the
+        # bare word "linkedin" lets Wikipedia/YouTube crowd the results
+        # out and the search comes back with no profile at all.
+        if "site:" not in base:
+            base = f"{base} site:linkedin.com/in"
         queries.append(base)
     # De-duplicate while keeping the order.
     return list(dict.fromkeys(queries))[:2]
