@@ -414,6 +414,76 @@ def test_search_200_without_a_serp_is_not_reported_as_no_result(web):
         ld.checkin_session(session)
 
 
+def test_site_ignored_direct_answer_is_retried_through_the_worker(
+    web, profiles, monkeypatch
+):
+    """Render's IP gets a Bing answer that ignores site: — retry elsewhere.
+
+    The direct answer carries unrelated social pages (the operator was
+    silently dropped); the Worker retry returns the real site-scoped
+    results, and the row ends up with the actual profiles.
+    """
+    base, pages = web
+    pages["/search"] = (
+        200,
+        "text/html",
+        serp(
+            (
+                "https://www.instagram.com/sundar.pichai/",
+                "Sundar Pichai (@sundar.pichai) • Instagram",
+                "Profile photos and posts.",
+            )
+        ),
+    )
+    # The Worker's neutral egress gets the real, site-scoped SERP.
+    pages["/internal/search"] = (200, "text/html", serp(*PROFILE_HITS))
+    monkeypatch.setattr(ld.settings, "LINKEDIN_PROXY_URL", base)
+    monkeypatch.setattr(ld.settings, "LINKEDIN_PROXY_SECRET", "test-secret")
+
+    out = proc.process_batch_prospect(
+        [{"query": "Nitin Sharma Google"}],
+        {"delay_ms": 0, "timeout": 5, "workers": 1, "max_prospects": 5},
+    )
+    assert len(out) == 2
+    assert {r["name"] for r in out} == {"Nitin Sharma", "Ritu Verma"}
+    assert all(r["status"] == ld.STATUS_OK for r in out)
+
+
+def test_worker_retry_reports_rate_limited_when_it_is_also_refused(
+    web, profiles, monkeypatch
+):
+    """Direct refused AND proxy refused -> honest RATE LIMITED, no guessing."""
+    base, pages = web
+    pages["/search"] = (429, "text/html", "slow down")
+    pages["/internal/search"] = (429, "text/html", "slow down too")
+    monkeypatch.setattr(ld.settings, "LINKEDIN_PROXY_URL", base)
+    monkeypatch.setattr(ld.settings, "LINKEDIN_PROXY_SECRET", "test-secret")
+
+    out = proc.process_batch_prospect(
+        [{"query": "anyone at all"}],
+        {"delay_ms": 0, "timeout": 5, "workers": 1},
+    )[0]
+    assert out["status"] == ld.STATUS_RATE_LIMITED
+    assert out["profile_url"] == ""
+    assert out["name"] == ""
+
+
+def test_site_missed_detects_ignored_operator():
+    good = [{"url": "https://www.linkedin.com/in/someone"}]
+    assert ld._site_missed('"x" site:linkedin.com/in', good) is False
+    assert ld._site_missed('"x" site:linkedin.com/in', []) is True
+    junk = [{"url": "https://www.instagram.com/someone/"}]
+    assert ld._site_missed('"x" site:linkedin.com/in', junk) is True
+    # Subdomains and path prefixes still count as on-site.
+    regional = [{"url": "https://uk.linkedin.com/in/someone"}]
+    assert ld._site_missed('"x" site:linkedin.com/in', regional) is False
+    # /in must be a path segment, not a prefix of /industries.
+    industries = [{"url": "https://www.linkedin.com/industries/x"}]
+    assert ld._site_missed('"x" site:linkedin.com/in', industries) is True
+    # No site: scope -> nothing to miss.
+    assert ld._site_missed("plain query", junk) is False
+
+
 def test_no_result_note_says_which_miss_it_was(web, profiles):
     """'No results' and 'results, but no profiles' are different facts."""
     pages = web[1]

@@ -294,14 +294,79 @@ def _parse_serp(page: str, limit: int) -> list[dict[str, str]]:
     return out
 
 
+def _site_missed(query: str, hits: list[dict[str, str]]) -> bool:
+    """True when a ``site:`` query came back with nothing on that site.
+
+    Render's datacenter IP gets Bing answers where the ``site:`` operator
+    is silently ignored (profile queries come back with unrelated social
+    pages), so a site-scoped answer that ignores the site is a degraded
+    answer, not a genuine miss.
+    """
+    m = re.search(r"site:([^\s]+)", query, re.I)
+    if not m:
+        return False
+    site = m.group(1).rstrip("/").lower()
+    site_host, _, site_path = site.partition("/")
+    site_path = f"/{site_path}" if site_path else ""
+    for hit in hits:
+        try:
+            parts = urlparse(hit.get("url", ""))
+        except Exception:  # noqa: BLE001
+            continue
+        host = re.sub(r"^www\.", "", (parts.netloc or "").lower())
+        if not (host == site_host or host.endswith("." + site_host)):
+            continue
+        path = parts.path or ""
+        if site_path and not (
+            path == site_path or path.startswith(site_path + "/")
+        ):
+            continue
+        return False
+    return True
+
+
+def _worker_search(
+    session: requests.Session, query: str, timeout: float, limit: int
+) -> tuple[list[dict[str, str]], bool] | None:
+    """Retry a refused / site-ignored search through the Cloudflare Worker.
+
+    The Worker's egress is not the Render datacenter IP, so the same
+    query usually comes back with the real, site-scoped results. Returns
+    ``None`` when no Worker proxy is configured (local dev and tests),
+    which keeps the direct path authoritative there.
+    """
+    base = (settings.LINKEDIN_PROXY_URL or "").rstrip("/")
+    secret = settings.LINKEDIN_PROXY_SECRET or ""
+    if not base or not secret:
+        return None
+    headers = dict(HEADERS)
+    headers["x-fidleads-proxy"] = secret
+    url = f"{base}/internal/search?q={quote(query)}&count={min(limit, 50)}"
+    try:
+        r = session.get(url, headers=headers, timeout=(4.0, timeout))
+    except requests.exceptions.RequestException:
+        return None
+    if r.status_code in (429, 403):
+        return [], True
+    if r.status_code >= 400:
+        return None
+    page = r.text or ""
+    if _CHALLENGE_RE.search(page[:20000]) or 'id="b_results"' not in page:
+        return [], True
+    return _parse_serp(page, limit), False
+
+
 def search(
     session: requests.Session, query: str, timeout: float = 10.0, limit: int = 20
 ) -> tuple[list[dict[str, str]], bool]:
     """Bing web search -> (organic results, rate_limited).
 
-    ``rate_limited`` is True when Bing refused the request (429/403 or
-    its unusual-traffic challenge). Callers must report that honestly
-    instead of pretending the query simply found nothing.
+    ``rate_limited`` is True when Bing refused the request (429/403, its
+    unusual-traffic challenge, or a page with no result container at
+    all). Callers must report that honestly instead of pretending the
+    query simply found nothing. When the direct answer is refused or
+    ignores a ``site:`` scope, the query is retried through the Worker
+    proxy if one is configured.
     """
     query = str(query or "").strip()
     if not query:
@@ -309,21 +374,25 @@ def search(
     url = SEARCH_URL.format(q=quote(query))
     try:
         r = session.get(url, headers=HEADERS, timeout=(4.0, timeout))
+        status, page = r.status_code, (r.text or "")
     except requests.exceptions.RequestException:
-        return [], False
-    if r.status_code in (429, 403):
-        return [], True
-    if r.status_code >= 400:
-        return [], False
-    page = r.text or ""
-    if _CHALLENGE_RE.search(page[:20000]):
-        return [], True
-    if 'id="b_results"' not in page:
+        status, page = 0, ""
+    if status in (429, 403):
+        hits, rl = [], True
+    elif status == 0 or status >= 400:
+        hits, rl = [], False
+    elif _CHALLENGE_RE.search(page[:20000]) or 'id="b_results"' not in page:
         # HTTP 200 but no result container at all (consent wall, degraded
         # shell, empty answer): the query was never answered, so callers
         # must report throttling — never "no matches".
-        return [], True
-    return _parse_serp(page, limit), False
+        hits, rl = [], True
+    else:
+        hits, rl = _parse_serp(page, limit), False
+    if rl or _site_missed(query, hits):
+        proxied = _worker_search(session, query, timeout, limit)
+        if proxied is not None:
+            return proxied
+    return hits, rl
 
 
 # --------------------------------------------------------------------------

@@ -28,6 +28,28 @@ const LINKEDIN_HEADERS = {
   referer: "https://www.linkedin.com/jobs/search",
 };
 
+// Plain web-search relay. Render's free-tier egress IP gets a degraded
+// Bing answer (the site: operator is silently ignored), so the backend
+// retries refused/site-ignored queries from this neutral egress.
+const SEARCH_HEADERS = {
+  "user-agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "accept-language": "en-US,en;q=0.9",
+  referer: "https://www.bing.com/",
+};
+
+function searchTarget(url) {
+  const q = (url.searchParams.get("q") || "").trim().slice(0, 500);
+  if (!q) return null;
+  const target = new URL("https://www.bing.com/search");
+  target.searchParams.set("q", q);
+  target.searchParams.set("count", (url.searchParams.get("count") || "20").slice(0, 3));
+  target.searchParams.set("setlang", "en");
+  return target;
+}
+
 function linkedinTarget(url) {
   if (url.pathname === "/internal/linkedin/search") {
     const target = new URL(
@@ -119,11 +141,38 @@ async function fetchLinkedIn(target) {
   });
 }
 
+async function fetchSearch(target) {
+  let response;
+  try {
+    response = await fetch(target.toString(), {
+      headers: SEARCH_HEADERS,
+      redirect: "follow",
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    return new Response("Search upstream fetch failed", {
+      status: 502,
+      headers: { "content-type": "text/plain", "cache-control": "no-store" },
+    });
+  }
+  const body = await response.text();
+  // Relay status + body unchanged: the backend owns the honesty rules
+  // (challenge detection, empty-SERP detection, parse).
+  return new Response(body, {
+    status: response.status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-fidleads-search": "bing",
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    if (url.pathname.startsWith("/internal/linkedin/")) {
+    if (url.pathname.startsWith("/internal/")) {
       if (request.method !== "GET") {
         return new Response("Method not allowed", { status: 405 });
       }
@@ -131,6 +180,11 @@ export default {
       const supplied = request.headers.get("x-fidleads-proxy") || "";
       if (!expected || supplied !== expected) {
         return new Response("Not found", { status: 404 });
+      }
+      if (url.pathname === "/internal/search") {
+        const target = searchTarget(url);
+        if (!target) return new Response("Bad request", { status: 400 });
+        return fetchSearch(target);
       }
       const target = linkedinTarget(url);
       if (!target) return new Response("Not found", { status: 404 });
