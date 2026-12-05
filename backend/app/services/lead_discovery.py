@@ -318,6 +318,11 @@ def search(
     page = r.text or ""
     if _CHALLENGE_RE.search(page[:20000]):
         return [], True
+    if 'id="b_results"' not in page:
+        # HTTP 200 but no result container at all (consent wall, degraded
+        # shell, empty answer): the query was never answered, so callers
+        # must report throttling — never "no matches".
+        return [], True
     return _parse_serp(page, limit), False
 
 

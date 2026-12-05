@@ -391,6 +391,29 @@ def test_prospect_finder_reports_search_rate_limit_honestly(web, profiles, monke
     assert out[0]["name"] == ""
 
 
+def test_search_200_without_a_serp_is_not_reported_as_no_result(web):
+    """HTTP 200 with no result container means the query was not answered.
+
+    A consent shell / degraded page must read as throttled — saying
+    "no public profile matched" would be a guess dressed as a fact.
+    """
+    pages = web[1]
+    pages["/search"] = (200, "text/html", "<html><body>consent wall</body></html>")
+    session = ld.checkout_session()
+    try:
+        hits, rate_limited = ld.search(session, "anything", 5.0)
+        assert hits == []
+        assert rate_limited is True
+
+        # A real SERP that simply has no organic results is a genuine miss.
+        pages["/search"] = (200, "text/html", serp())
+        hits, rate_limited = ld.search(session, "anything", 5.0)
+        assert hits == []
+        assert rate_limited is False
+    finally:
+        ld.checkin_session(session)
+
+
 def test_prospect_finder_marks_gated_profile_partial_not_faked(web, profiles, monkeypatch):
     pages = web[1]
     pages["/search"] = (
